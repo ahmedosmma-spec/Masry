@@ -387,7 +387,7 @@ const S = {
   replies:new Map(), replyUnsub:new Map(), openReplies:new Set(),
   notifs:[], users:new Map(), loading:new Set(),
   profileKey:null, profileUid:undefined, profileUser:null, profilePosts:[], profileUnsubs:[],
-  feedTab:'all', search:{q:'', tab:'posts'},
+  feedTab:'for', search:{q:'', tab:'posts'},
   authMode:'login', authErr:'', pickAvatar:0,
   editing:false, editAvatar:0,
   draft:'', pendingImage:null, pendingSignup:false,
@@ -471,7 +471,7 @@ function attachProfile(uid){
 
 function startListeners(){
   const uid = S.me.uid;
-  S.unsubs.push(col('posts').orderBy('createdAt','desc').limit(40).onSnapshot(s => {
+  S.unsubs.push(col('posts').orderBy('createdAt','desc').limit(100).onSnapshot(s => {
     S.posts = s.docs.map(d => ({id:d.id, ...d.data()}));
     warm(S.posts.map(p => p.authorId));
     repaint();
@@ -616,9 +616,55 @@ async function toggleFollow(uid){
 }
 
 /* ===================== المنشورات والتفاعل ===================== */
+const TAG_RE = /#[\p{L}\p{N}_]+/gu;
+function tagsOf(p){ return ((p.text || '').match(TAG_RE) || []).map(t => t.slice(1).toLowerCase()); }
+
+/* اهتمامات المستخدم: الهاشتاجات اللي اتفاعل معاها (لايك، إعادة نشر، منشوراته) */
+function interestWeights(){
+  const w = {}, seen = new Set();
+  [...S.posts, ...S.searchPosts, ...S.profilePosts].forEach(p => {
+    if (seen.has(p.id)) return; seen.add(p.id);
+    let k = 0;
+    if (S.likes.has(p.id)) k += 3;
+    if (S.reposts.has(p.id)) k += 4;
+    if (p.authorId === S.me.uid) k += 1;
+    if (!k) return;
+    tagsOf(p).forEach(t => { w[t] = (w[t] || 0) + k; });
+  });
+  return w;
+}
+
+/* درجة المنشور: تطابق الاهتمامات + المتابعة + الحداثة + التفاعل */
+function scorePost(p, w){
+  let s = 0;
+  tagsOf(p).forEach(t => { s += Math.min(w[t] || 0, 12); });
+  if (S.following.has(p.authorId)) s += 6;
+  if (p.authorId === S.me.uid) s -= 2;
+  if (S.likes.has(p.id)) s -= 2;
+  const ageH = Math.max(0, (Date.now() - tms(p.createdAt)) / 3600e3);
+  s += 4 * Math.exp(-ageH / 24);
+  s += Math.log10(1 + (p.likesCount || 0) + 2 * (p.repliesCount || 0) + (p.repostsCount || 0));
+  return s;
+}
+
+/* ترتيب "لك" مع تنويع: مش أكتر من منشورين متتابعين لنفس الكاتب */
+function rankedFeed(){
+  const w = interestWeights();
+  const rest = S.posts.map(p => ({p, s: scorePost(p, w)})).sort((a, b) => b.s - a.s).map(x => x.p);
+  const out = [];
+  while (rest.length){
+    const n = out.length;
+    let i = rest.findIndex(p => !(n >= 2 && out[n - 1].authorId === p.authorId && out[n - 2].authorId === p.authorId));
+    if (i < 0) i = 0;
+    out.push(rest.splice(i, 1)[0]);
+  }
+  return out;
+}
+
 function feedPosts(){
   if (S.feedTab === 'following') return S.posts.filter(p => p.authorId === S.me.uid || S.following.has(p.authorId));
-  return S.posts;
+  if (S.feedTab === 'recent') return S.posts;
+  return rankedFeed();
 }
 function notify(to, type, postId = null){
   if (!to || to === S.me.uid) return;
@@ -902,7 +948,7 @@ function composerHTML(){
 }
 function homeHTML(){
   return composerHTML()
-    + `<div class="seg feedtabs"><button data-feedtab="all" class="${S.feedTab === 'all' ? 'on' : ''}">الكل</button><button data-feedtab="following" class="${S.feedTab === 'following' ? 'on' : ''}">المتابَعين</button></div>`
+    + `<div class="seg feedtabs"><button data-feedtab="for" class="${S.feedTab === 'for' ? 'on' : ''}">لك</button><button data-feedtab="following" class="${S.feedTab === 'following' ? 'on' : ''}">المتابَعين</button><button data-feedtab="recent" class="${S.feedTab === 'recent' ? 'on' : ''}">الأحدث</button></div>`
     + `<div id="feedList"></div>`;
 }
 function emptyFeed(){
