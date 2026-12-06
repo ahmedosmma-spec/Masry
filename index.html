@@ -166,6 +166,10 @@ svg{width:22px;height:22px;flex-shrink:0;fill:none;stroke:currentColor;stroke-wi
 .act.repost:hover,.act.repost.on{color:var(--repost)}
 .act.like:hover,.act.like.on{color:var(--like)}
 .act.like.on svg{fill:currentColor}
+.act.danger:hover{color:var(--danger)}
+.pedit{margin-top:8px}
+.pedit textarea{min-height:90px;font-size:16px;background:var(--input)}
+.pedit-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
 .act.pop svg{animation:pop .45s cubic-bezier(.3,1.6,.5,1)}
 .act.repost.pop svg{animation:spin .5s ease}
 @keyframes pop{0%{transform:scale(1)}35%{transform:scale(1.4)}100%{transform:scale(1)}}
@@ -178,6 +182,14 @@ svg{width:22px;height:22px;flex-shrink:0;fill:none;stroke:currentColor;stroke-wi
 .reply-form input{flex:1;padding:10px 14px}
 .avatar{display:block;border-radius:50%;overflow:hidden;flex-shrink:0;box-shadow:0 0 0 1px var(--line)}
 .avatar svg{width:100%;height:100%;display:block;stroke:none}
+.avatar img{width:100%;height:100%;object-fit:cover;display:block}
+.avpick img{width:100%;height:100%;object-fit:cover;display:block;border-radius:50%}
+.avprev{display:flex;justify-content:center;margin-bottom:12px}
+.avprev .avatar{box-shadow:0 0 0 3px var(--line)}
+.upbtn{margin:0 auto 12px}
+img.cover{width:100%;height:140px;object-fit:cover;display:block;border-radius:0 0 var(--r) var(--r)}
+.bnprev{margin-bottom:10px;border-radius:14px;overflow:hidden}
+.bnprev img{width:100%;height:110px;object-fit:cover;display:block;border-radius:14px}
 .avbtn{border-radius:50%;flex-shrink:0;transition:transform .2s}
 .avbtn:hover{transform:scale(1.05)}
 .composer .cform{flex:1;min-width:0}
@@ -328,6 +340,7 @@ function toast(msg){
 /* ===================== الصور والأيقونات ===================== */
 const AV = [['#1d9bf0','#d6ecff'],['#f91880','#ffd6ea'],['#00ba7c','#d2f7e6'],['#ffad1f','#fff0cc'],['#7856ff','#e4dcff'],['#e0245e','#ffd9e2']];
 function avatar(i){
+  if (typeof i === 'string' && i.startsWith('data:image/')) return `<img class="avimg" src="${i}" alt="">`;
   i = Number(i) || 0;
   const [c, l] = AV[i % 6], v = i % 3, SKIN = '#f2c6a0', HAIR = '#2a1f17';
   const hair = v === 0 ? `<path d="M14.5 19c0-7 4-10.5 9.5-10.5S33.5 12 33.5 19c-2-3.5-5-5-9.5-5s-7.5 1.5-9.5 5z" fill="${HAIR}"/>`
@@ -351,7 +364,8 @@ const ICON = {
   moon:'<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
   logout:'<path d="M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 17l-5-5 5-5"/><path d="M5 12h11"/>',
   image:'<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
-  x:'<path d="M18 6 6 18M6 6l12 12"/>'
+  x:'<path d="M18 6 6 18M6 6l12 12"/>',
+  trash:'<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>'
 };
 const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 const MARK = `<svg viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M3 4h18v13H8l-5 4z"/></svg>`;
@@ -561,7 +575,10 @@ function syncRoute(){
 }
 function toggleEdit(){
   S.editing = !S.editing;
-  if (S.editing) S.editAvatar = S.me.avatar || 0;
+  if (S.editing){
+    S.editAvatar = S.me.avatar || 0;
+    S.editBanner = S.me.banner || null;
+  }
   paintProfileHead(true);
 }
 async function saveProfile(f){
@@ -570,7 +587,7 @@ async function saveProfile(f){
   const bio = String(fd.get('bio') || '').trim().slice(0, 160);
   if (!name){ toast('الاسم مينفعش يبقى فاضي'); return; }
   try{
-    await col('users').doc(S.me.uid).update({name, bio, avatar:S.editAvatar});
+    await col('users').doc(S.me.uid).update({name, bio, avatar:S.editAvatar, banner:S.editBanner || null});
     S.editing = false; toast('اتحفظ التعديل'); paintProfileHead(true);
   }catch(e){ logErr(e); toast('ماقدرناش نحفظ، جرب تاني'); }
 }
@@ -711,6 +728,66 @@ async function onPickImage(file){
   finally{ const i = $('#imgInput'); if (i) i.value = ''; }
 }
 
+/* ===================== صورة الحساب من المعرض ===================== */
+function compressAvatar(file){
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const side = Math.min(img.width, img.height);
+      const sx = (img.width - side) / 2, sy = (img.height - side) / 2;
+      const c = document.createElement('canvas');
+      c.width = 256; c.height = 256;
+      c.getContext('2d').drawImage(img, sx, sy, side, side, 0, 0, 256, 256);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', .85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('bad')); };
+    img.src = url;
+  });
+}
+async function onPickAvatar(file){
+  if (!file) return;
+  if (!file.type.startsWith('image/')){ toast('الملف لازم يكون صورة'); return; }
+  try{
+    const data = await compressAvatar(file);
+    if (S.me) S.editAvatar = data; else S.pickAvatar = data;
+    const pv = $('#avPrev'); if (pv) pv.innerHTML = avatarHTML(data, 64);
+    document.querySelectorAll('[data-pick],[data-editav]').forEach(b => b.classList.remove('on'));
+  }catch(e){ toast('ماقدرناش نقرأ الصورة، جرب صورة تانية'); }
+  finally{ const i = $('#avInput'); if (i) i.value = ''; }
+}
+
+/* ===================== صورة الغلاف من المعرض ===================== */
+function compressBanner(file){
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const W = 900, H = 300, r = W / H, ir = img.width / img.height;
+      let sw = img.width, sh = img.height, sx = 0, sy = 0;
+      if (ir > r){ sw = img.height * r; sx = (img.width - sw) / 2; }
+      else { sh = img.width / r; sy = (img.height - sh) / 2; }
+      const c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', .8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('bad')); };
+    img.src = url;
+  });
+}
+async function onPickBanner(file){
+  if (!file) return;
+  if (!file.type.startsWith('image/')){ toast('الملف لازم يكون صورة'); return; }
+  try{
+    const data = await compressBanner(file);
+    if (data.length > MAX_IMG_CHARS){ toast('الصورة كبيرة، جرب صورة تانية'); return; }
+    S.editBanner = data;
+    const bp = $('#bnPrev'); if (bp) bp.innerHTML = `<img src="${data}" alt="">`;
+  }catch(e){ toast('ماقدرناش نقرأ الصورة، جرب صورة تانية'); }
+  finally{ const i = $('#bnInput'); if (i) i.value = ''; }
+}
+
 /* ===================== الإشعارات والبحث ===================== */
 async function markAllRead(){
   const b = FB.db.batch(); let n = 0;
@@ -793,7 +870,9 @@ function authView(){
       <label>الإيميل<input name="email" type="email" dir="ltr" placeholder="you@example.com" required></label>
       <label>كلمة السر<input name="password" type="password" dir="ltr" minlength="6" required></label>
       ${su ? `<span class="lbl">اختار صورتك</span>
+      <div class="avprev" id="avPrev">${avatarHTML(S.pickAvatar, 64)}</div>
       <div class="avgrid">${AV.map((_, i) => `<button type="button" class="avpick ${i === S.pickAvatar ? 'on' : ''}" data-pick="${i}" aria-label="صورة ${fmt(i + 1)}">${avatar(i)}</button>`).join('')}</div>` : ''}
+      ${su ? `<button type="button" class="ghost small upbtn" data-act="pickAv">${icon('image')}<span>ارفع صورة من المعرض</span></button><input type="file" id="avInput" accept="image/*" hidden>` : ''}
       <p class="err" id="authErr">${esc(S.authErr)}</p>
       <button class="primary block" type="submit">${su ? 'إنشاء الحساب' : 'دخول'}</button>
     </form>
@@ -828,22 +907,60 @@ function emptyFeed(){
 function postHTML(p){
   const a = who(p.authorId);
   const liked = S.likes.has(p.id), rep = S.reposts.has(p.id), open = S.openReplies.has(p.id);
+  const mine = p.authorId === S.me.uid, isEd = !!(S.editingPost && S.editingPost.id === p.id);
   return `<article class="card post" data-post="${p.id}">
   <div class="row">
     <button class="avbtn" data-go="u/${esc(a.username)}" aria-label="${esc(a.name)}">${avatarHTML(a.avatar, 44)}</button>
     <div class="body">
       <div class="head"><button class="nm" data-go="u/${esc(a.username)}">${esc(a.name)}</button><span class="muted">@${esc(a.username)} · ${relTime(tms(p.createdAt))}</span></div>
-      ${p.text ? `<p class="text">${linkify(p.text)}</p>` : ''}
+      ${isEd ? editHTML(p) : (p.text ? `<p class="text">${linkify(p.text)}</p>` : '')}
+      ${p.edited && !isEd ? '<span class="muted small">اتعدّل</span>' : ''}
       ${p.image ? `<img class="pimg" src="${esc(p.image)}" alt="صورة من المنشور" loading="lazy">` : ''}
       <div class="actions">
         <button class="act reply ${open ? 'on' : ''}" data-act="toggleReply" aria-label="رد">${icon('reply')}<span>${cnt(p.repliesCount)}</span></button>
         <button class="act repost ${rep ? 'on' : ''}" data-act="repost" aria-label="إعادة نشر">${icon('repeat')}<span>${cnt(p.repostsCount)}</span></button>
         <button class="act like ${liked ? 'on' : ''}" data-act="like" aria-label="إعجاب">${icon('heart')}<span>${cnt(p.likesCount)}</span></button>
+        ${mine ? `<button class="act" data-act="editPost" aria-label="تعديل">${icon('pen')}</button><button class="act danger" data-act="deletePost" aria-label="حذف">${icon('trash')}</button>` : ''}
       </div>
       ${open ? repliesHTML(p.id) : ''}
     </div>
   </div>
 </article>`;
+}
+function editHTML(p){
+  return `<div class="pedit"><textarea id="editPostText" maxlength="280" rows="3">${esc(S.editingPost.text)}</textarea>
+  <div class="pedit-actions"><button class="ghost small" data-act="cancelEdit">إلغاء</button><button class="primary small" data-act="saveEdit">حفظ</button></div></div>`;
+}
+function startEdit(p){
+  S.editingPost = {id:p.id, text:p.text || ''};
+  repaint();
+  const t = $('#editPostText');
+  if (t){ t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+}
+function cancelEdit(){ S.editingPost = null; repaint(); }
+async function saveEdit(){
+  if (!S.editingPost) return;
+  const pid = S.editingPost.id, p = findPost(pid);
+  if (!p) return;
+  const text = S.editingPost.text.trim();
+  if (!text && !p.image){ toast('المنشور مينفعش يبقى فاضي'); return; }
+  if ([...text].length > MAX){ toast('الحد الأقصى 280 حرف'); return; }
+  try{
+    await col('posts').doc(pid).update({text, edited:true});
+    S.editingPost = null;
+    toast('اتعدّل المنشور');
+  }catch(e){ logErr(e); toast('ماقدرناش نعدّل المنشور'); }
+  repaint();
+}
+async function deletePost(id){
+  if (!confirm('تحذف المنشور ده؟')) return;
+  try{
+    await col('posts').doc(id).delete();
+    col('users').doc(S.me.uid).update({postsCount: inc(-1)}).catch(logErr);
+    if (S.editingPost && S.editingPost.id === id) S.editingPost = null;
+    toast('اتحذف المنشور');
+  }catch(e){ logErr(e); toast('ماقدرناش نحذف المنشور'); }
+  repaint();
 }
 function repliesHTML(pid){
   const list = (S.replies.get(pid) || []).map(r => {
@@ -899,8 +1016,15 @@ function editForm(u){
   return `<form id="editForm" class="editform" autocomplete="off">
   <label>الاسم<input name="name" maxlength="30" value="${esc(u.name)}"></label>
   <label>النبذة<textarea name="bio" maxlength="160" rows="3">${esc(u.bio || '')}</textarea></label>
+  <span class="lbl">صورة الغلاف</span>
+  <div class="bnprev" id="bnPrev">${S.editBanner ? `<img src="${S.editBanner}" alt="">` : ''}</div>
+  <button type="button" class="ghost small upbtn" data-act="pickBn">${icon('image')}<span>ارفع صورة غلاف من المعرض</span></button>
+  <input type="file" id="bnInput" accept="image/*" hidden>
   <span class="lbl">الصورة</span>
+  <div class="avprev" id="avPrev">${avatarHTML(S.editAvatar, 64)}</div>
   <div class="avgrid">${AV.map((_, i) => `<button type="button" class="avpick ${i === S.editAvatar ? 'on' : ''}" data-editav="${i}" aria-label="صورة ${fmt(i + 1)}">${avatar(i)}</button>`).join('')}</div>
+  <button type="button" class="ghost small upbtn" data-act="pickAv">${icon('image')}<span>ارفع صورة من المعرض</span></button>
+  <input type="file" id="avInput" accept="image/*" hidden>
   <button class="primary small" type="submit" style="align-self:flex-start">حفظ</button></form>`;
 }
 function paintProfileHead(force){
@@ -916,7 +1040,7 @@ function paintProfileHead(force){
     return false;
   }
   const mine = u.uid === S.me.uid, fol = S.following.has(u.uid);
-  box.innerHTML = `<div class="cover" style="background:linear-gradient(135deg,${AV[(u.avatar || 0) % 6][0]},#7856ff)"></div>
+  box.innerHTML = `${u.banner ? `<img class="cover" src="${u.banner}" alt="صورة الغلاف">` : `<div class="cover" style="background:linear-gradient(135deg,${AV[(typeof u.avatar === 'number' ? u.avatar : 0) % 6][0]},#7856ff)"></div>`}
   <div class="pinfo">
     <div class="phead"><span class="pav">${avatarHTML(u.avatar || 0, 96)}</span>
       ${mine
@@ -1087,11 +1211,13 @@ document.addEventListener('click', e => {
   if (d.authmode !== undefined){ S.authMode = d.authmode; S.authErr = ''; render(); return; }
   if (d.pick !== undefined){
     S.pickAvatar = +d.pick;
+    const pv = $('#avPrev'); if (pv) pv.innerHTML = avatarHTML(S.pickAvatar, 64);
     document.querySelectorAll('[data-pick]').forEach(b => b.classList.toggle('on', +b.dataset.pick === S.pickAvatar));
     return;
   }
   if (d.editav !== undefined){
     S.editAvatar = +d.editav;
+    const pv = $('#avPrev'); if (pv) pv.innerHTML = avatarHTML(S.editAvatar, 64);
     document.querySelectorAll('[data-editav]').forEach(b => b.classList.toggle('on', +b.dataset.editav === S.editAvatar));
     return;
   }
@@ -1119,11 +1245,18 @@ document.addEventListener('click', e => {
     case 'markRead':    markAllRead(); break;
     case 'editProfile': toggleEdit(); break;
     case 'pickImg':     { const i = $('#imgInput'); i && i.click(); } break;
+    case 'pickAv':      { const i = $('#avInput'); i && i.click(); } break;
+    case 'pickBn':      { const i = $('#bnInput'); i && i.click(); } break;
     case 'removeImg':   S.pendingImage = null; paintPreview(); break;
+    case 'editPost':    if (card){ const p = findPost(card.dataset.post); p && startEdit(p); } break;
+    case 'saveEdit':    saveEdit(); break;
+    case 'cancelEdit':  cancelEdit(); break;
+    case 'deletePost':  if (card) deletePost(card.dataset.post); break;
   }
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'composeText'){ S.draft = e.target.value; updateCounter(); }
+  else if (e.target.id === 'editPostText' && S.editingPost){ S.editingPost.text = e.target.value; }
   else if (e.target.id === 'sq'){
     S.search.q = e.target.value;
     if (S.search.tab === 'users') searchUsers();
@@ -1132,6 +1265,8 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'imgInput') onPickImage(e.target.files[0]);
+  if (e.target.id === 'avInput') onPickAvatar(e.target.files[0]);
+  if (e.target.id === 'bnInput') onPickBanner(e.target.files[0]);
 });
 document.addEventListener('submit', e => {
   e.preventDefault();
