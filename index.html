@@ -221,6 +221,7 @@ img.cover{width:100%;height:140px;object-fit:cover;display:block;border-radius:0
 .avpick svg{width:100%;height:100%;display:block;stroke:none}
 .avpick.on{border-color:var(--accent);transform:scale(1.08)}
 .err{color:var(--danger);font-size:14px;min-height:22px;margin-bottom:6px}
+.forgot{display:flex;margin:12px auto 0;color:var(--accent);border-color:transparent}
 .hint{margin-top:14px;text-align:center}
 .setup{max-width:480px}
 .steps{padding-inline-start:22px;display:flex;flex-direction:column;gap:8px;line-height:1.8;font-size:15px}
@@ -440,7 +441,8 @@ const AUTH_MSG = {
   'auth/email-already-in-use':'الإيميل ده مسجل قبل كده',
   'auth/weak-password':'كلمة السر ضعيفة، خليها 6 حروف على الأقل',
   'auth/too-many-requests':'محاولات كتير، استنى شوية وجرب تاني',
-  'auth/network-request-failed':'مفيش اتصال بالإنترنت'
+  'auth/network-request-failed':'مفيش اتصال بالإنترنت',
+  'auth/missing-email':'اكتب الإيميل الأول'
 };
 const errMsg = e => AUTH_MSG[e.code] || (/[\u0600-\u06FF]/.test(e.message || '') ? e.message : 'حصلت مشكلة، جرب تاني');
 
@@ -539,6 +541,22 @@ async function handleAuth(f){
   }finally{
     if (btn) btn.disabled = false;
   }
+}
+
+/* ===================== نسيت كلمة السر ===================== */
+async function sendReset(){
+  const form = $('#authForm');
+  const email = String(new FormData(form).get('email') || '').trim();
+  const err = $('#authErr');
+  if (!email){ if (err) err.textContent = 'اكتب الإيميل اللي سجلت بيه الأول'; return; }
+  try{
+    await FB.auth.sendPasswordResetEmail(email);
+  }catch(e){
+    if (e.code !== 'auth/user-not-found') { if (err) err.textContent = errMsg(e); return; }
+  }
+  // رسالة عامة عشان ما نكشفش الإيميلات المسجلة
+  if (err) err.textContent = '';
+  toast('لو الإيميل مسجل، هيوصلك رابط تغيير كلمة السر');
 }
 
 /* ===================== الملف الشخصي ===================== */
@@ -927,6 +945,7 @@ function authView(){
       ${su ? `<button type="button" class="ghost small upbtn" data-act="pickAv">${icon('image')}<span>ارفع صورة من المعرض</span></button><input type="file" id="avInput" accept="image/*" hidden>` : ''}
       <p class="err" id="authErr">${esc(S.authErr)}</p>
       <button class="primary block" type="submit">${su ? 'إنشاء الحساب' : 'دخول'}</button>
+      ${su ? '' : `<button type="button" class="ghost small forgot" data-act="forgot">نسيت كلمة السر؟</button>`}
     </form>
   </div>
 </div>`;
@@ -1295,6 +1314,7 @@ document.addEventListener('click', e => {
     case 'toggleTheme': toggleTheme(); break;
     case 'logout':      FB.auth.signOut(); location.hash = ''; break;
     case 'markRead':    markAllRead(); break;
+    case 'forgot':      sendReset(); break;
     case 'editProfile': toggleEdit(); break;
     case 'pickImg':     { const i = $('#imgInput'); i && i.click(); } break;
     case 'pickAv':      { const i = $('#avInput'); i && i.click(); } break;
