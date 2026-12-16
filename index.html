@@ -222,6 +222,24 @@ img.cover{width:100%;height:140px;object-fit:cover;display:block;border-radius:0
 .avpick.on{border-color:var(--accent);transform:scale(1.08)}
 .err{color:var(--danger);font-size:14px;min-height:22px;margin-bottom:6px}
 .forgot{display:flex;margin:12px auto 0;color:var(--accent);border-color:transparent}
+.phead{gap:8px;flex-wrap:wrap}
+.rprev{position:relative;margin:4px 0 8px}
+.rprev img{display:block;width:100%;max-height:180px;object-fit:cover;border-radius:14px}
+.rprev .prevx{top:6px;inset-inline-end:6px}
+.rimg{display:block;width:100%;max-height:300px;object-fit:cover;border-radius:14px;margin-top:8px}
+.chatwrap{display:flex;flex-direction:column;height:calc(100dvh - 150px)}
+@media (min-width:900px){.chatwrap{height:calc(100dvh - 60px)}}
+.msgbox{flex:1;overflow-y:auto;padding:14px 12px;display:flex;flex-direction:column;gap:8px}
+.bubble{max-width:78%;padding:10px 14px;border-radius:18px;display:flex;flex-direction:column;gap:4px;box-shadow:var(--shadow)}
+.bubble p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}
+.bubble img{width:100%;max-height:240px;object-fit:cover;border-radius:12px}
+.bubble.me{align-self:flex-start;background:var(--accent);color:#fff}
+.bubble.me .muted{color:rgba(255,255,255,.85)}
+.bubble.them{align-self:flex-end;background:var(--card)}
+.chatbar{display:flex;align-items:center;gap:8px;padding:10px 12px;border-top:1px solid var(--line);background:var(--card)}
+.chatbar input{flex:1;min-width:0;padding:10px 14px}
+.chatwrap .prev{margin:8px 12px 0}
+.nic.message{background:var(--repost)}
 .hint{margin-top:14px;text-align:center}
 .setup{max-width:480px}
 .steps{padding-inline-start:22px;display:flex;flex-direction:column;gap:8px;line-height:1.8;font-size:15px}
@@ -282,6 +300,7 @@ img.cover{width:100%;height:140px;object-fit:cover;display:block;border-radius:0
 <body>
 <div id="root"></div>
 <div id="toast" role="status"></div>
+<input type="file" id="replyImgInput" accept="image/*" hidden>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -372,13 +391,14 @@ const ICON = {
   logout:'<path d="M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 17l-5-5 5-5"/><path d="M5 12h11"/>',
   image:'<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   x:'<path d="M18 6 6 18M6 6l12 12"/>',
-  trash:'<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>'
+  trash:'<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>',
+  chat:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'
 };
 const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 const MARK = `<svg viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M3 4h18v13H8l-5 4z"/></svg>`;
-const NAV = [['home','home','الرئيسية'],['search','search','البحث'],['notifications','bell','الإشعارات'],['me','user','حسابي']];
-const NI = {like:'heart', reply:'reply', follow:'user'};
-const NT = {like:'عمل لايك على منشورك', reply:'رد على منشورك', follow:'بدأ يتابعك'};
+const NAV = [['home','home','الرئيسية'],['search','search','البحث'],['messages','chat','الرسايل'],['notifications','bell','الإشعارات'],['me','user','حسابي']];
+const NI = {like:'heart', reply:'reply', follow:'user', message:'chat'};
+const NT = {like:'عمل لايك على منشورك', reply:'رد على منشورك', follow:'بدأ يتابعك', message:'بعتلك رسالة'};
 
 /* ===================== الحالة ===================== */
 const S = {
@@ -392,14 +412,16 @@ const S = {
   authMode:'login', authErr:'', pickAvatar:0,
   editing:false, editAvatar:0,
   draft:'', pendingImage:null, pendingSignup:false,
-  pop:null, focusCompose:false
+  pop:null, focusCompose:false,
+  chats:[], msgs:[], chatId:null, chatUnsub:null, chatImg:null, replyImgs:new Map(), replyPick:null
 };
 
 /* ===================== المسارات ===================== */
 function route(){
   const p = location.hash.replace(/^#\/?/, '').split('/');
   if (p[0] === 'u' && p[1]) return ['u', decodeURIComponent(p[1])];
-  if (['search','notifications','me'].includes(p[0])) return [p[0]];
+  if (p[0] === 'chat' && p[1]) return ['chat', decodeURIComponent(p[1])];
+  if (['search','notifications','me','messages'].includes(p[0])) return [p[0]];
   return ['home'];
 }
 function go(path){
@@ -492,16 +514,22 @@ function startListeners(){
     S.notifs = s.docs.map(d => ({id:d.id, ...d.data()}));
     warm(S.notifs.map(n => n.from)); repaint();
   }, logErr));
+  S.unsubs.push(col('chats').where('members','array-contains',uid).onSnapshot(s => {
+    S.chats = s.docs.map(d => ({id:d.id, ...d.data()})).sort((a, b) => tms(b.lastAt) - tms(a.lastAt));
+    warm(S.chats.flatMap(c => c.members || []));
+    repaint();
+  }, logErr));
   loadSuggest();
 }
 
 function stopListeners(){
   S.unsubs.forEach(f => f()); S.unsubs = [];
   [...S.replyUnsub.keys()].forEach(closeThread);
+  closeChat();
   unwatchProfile();
   Object.assign(S, {started:false, posts:[], searchPosts:[], searchAt:0, suggest:[], userHits:[],
     likes:new Set(), reposts:new Set(), following:new Set(), notifs:[], users:new Map(),
-    openReplies:new Set(), pendingImage:null, draft:''});
+    openReplies:new Set(), pendingImage:null, draft:'', chats:[], chatImg:null, replyImgs:new Map()});
 }
 
 async function handleAuth(f){
@@ -559,6 +587,84 @@ async function sendReset(){
   toast('لو الإيميل مسجل، هيوصلك رابط تغيير كلمة السر');
 }
 
+/* ===================== الرسايل الخاصة ===================== */
+const chatIdFor = (a, b) => [a, b].sort().join('_');
+const otherOf = c => (c.members || []).find(x => x !== S.me.uid) || '';
+function openChat(id){
+  closeChat();
+  S.chatId = id; S.msgs = []; S.chatImg = null;
+  S.chatUnsub = col('chats').doc(id).collection('messages').orderBy('createdAt','asc').limit(200).onSnapshot(s => {
+    if (S.chatId !== id) return;
+    S.msgs = s.docs.map(d => ({id:d.id, ...d.data()}));
+    warm(S.msgs.map(m => m.authorId));
+    repaint();
+  }, logErr);
+}
+function closeChat(){
+  if (S.chatUnsub) S.chatUnsub();
+  S.chatUnsub = null; S.chatId = null; S.msgs = [];
+}
+function scrollChat(){ const b = $('#msgBox'); if (b) b.scrollTop = b.scrollHeight; }
+function chatListHTML(){
+  if (!S.chats.length) return empty('مفيش رسايل لسه', 'ادخل بروفايل حد واضغط "رسالة" عشان تبدأ');
+  return `<section class="card">${S.chats.map(c => {
+    const a = who(otherOf(c));
+    return `<button class="userrow" data-go="chat/${esc(c.id)}">${avatarHTML(a.avatar, 48)}<span class="ur-txt"><b>${esc(a.name)}</b><span class="muted small">${esc(c.lastText || '')}</span></span><span class="muted small" style="margin-inline-start:auto">${relTime(tms(c.lastAt))}</span></button>`;
+  }).join('')}</section>`;
+}
+function msgsHTML(){
+  if (!S.msgs.length) return empty('ابعت أول رسالة', 'الرسايل بتظهر هنا لحظياً');
+  return S.msgs.map(m => `<div class="bubble ${m.authorId === S.me.uid ? 'me' : 'them'}">${m.text ? `<p>${esc(m.text)}</p>` : ''}${m.image ? `<img src="${esc(m.image)}" alt="">` : ''}<span class="muted small">${relTime(tms(m.createdAt))}</span></div>`).join('');
+}
+function chatBodyHTML(){
+  return `<section class="chatwrap"><div id="msgBox" class="msgbox"></div>
+  <div id="chatPrev" class="prev" hidden></div>
+  <form id="chatForm" class="chatbar" autocomplete="off">
+    <button type="button" class="iconbtn sm" data-act="pickChatImg" aria-label="إضافة صورة">${icon('image')}</button>
+    <input id="chatText" maxlength="1000" placeholder="اكتب رسالة..." aria-label="اكتب رسالة">
+    <button class="primary small" type="submit">إرسال</button>
+    <input type="file" id="chatImgInput" accept="image/*" hidden>
+  </form></section>`;
+}
+function paintChatPreview(){
+  const b = $('#chatPrev'); if (!b) return;
+  b.hidden = !S.chatImg;
+  b.innerHTML = S.chatImg ? `<img src="${S.chatImg}" alt="معاينة"><button type="button" class="prevx" data-act="removeChatImg" aria-label="إزالة الصورة">${icon('x')}</button>` : '';
+}
+async function onPickChatImg(file){
+  if (!file) return;
+  if (!file.type.startsWith('image/')){ toast('الملف لازم يكون صورة'); return; }
+  try{ S.chatImg = await compressImage(file); paintChatPreview(); }
+  catch(e){ toast('الصورة كبيرة أوي، جرب صورة تانية'); }
+  finally{ const i = $('#chatImgInput'); if (i) i.value = ''; }
+}
+async function onPickReplyImg(file){
+  const pid = S.replyPick; S.replyPick = null;
+  if (!file || !pid) return;
+  if (!file.type.startsWith('image/')){ toast('الملف لازم يكون صورة'); return; }
+  try{ S.replyImgs.set(pid, await compressImage(file)); repaint(); }
+  catch(e){ toast('الصورة كبيرة أوي، جرب صورة تانية'); }
+  finally{ const i = $('#replyImgInput'); if (i) i.value = ''; }
+}
+async function sendChat(){
+  const t = $('#chatText'), id = S.chatId;
+  if (!t || !id) return;
+  const text = t.value.trim(), img = S.chatImg;
+  if (!text && !img) return;
+  if ([...text].length > 1000){ toast('الرسالة طويلة، الحد 1000 حرف'); return; }
+  const peer = id.split('_').find(x => x !== S.me.uid);
+  t.value = ''; S.chatImg = null; paintChatPreview();
+  try{
+    const ref = col('chats').doc(id);
+    await ref.set({members:[S.me.uid, peer].sort(), lastText: text || 'صورة', lastFrom: S.me.uid, lastAt: now()}, {merge:true});
+    await ref.collection('messages').add({authorId:S.me.uid, text, image:img || null, createdAt:now()});
+    notify(peer, 'message');
+  }catch(e){
+    logErr(e); toast('ماقدرناش نبعت الرسالة');
+    t.value = text; S.chatImg = img; paintChatPreview();
+  }
+}
+
 /* ===================== الملف الشخصي ===================== */
 function unwatchProfile(){
   S.profileUnsubs.forEach(f => f()); S.profileUnsubs = [];
@@ -595,6 +701,8 @@ function syncRoute(){
     const uname = sec === 'me' ? S.me.username : arg;
     if (S.profileKey !== uname) openProfile(uname);
   } else if (S.profileKey) unwatchProfile();
+  if (sec === 'chat'){ if (S.chatId !== arg) openChat(arg); }
+  else if (S.chatId) closeChat();
   if (sec === 'search') loadSearchPosts(false).catch(logErr);
 }
 function toggleEdit(){
@@ -743,18 +851,19 @@ function postAction(id, act){
   if (act === 'repost') toggleRepost(p);
 }
 async function submitReply(f){
-  const input = f.querySelector('input'), text = input.value.trim();
-  if (!text) return;
+  const input = f.querySelector('input'), text = input.value.trim(), img = S.replyImgs.get(f.dataset.reply) || null;
+  if (!text && !img) return;
   const pid = f.dataset.reply, p = findPost(pid);
   if (!p) return;
   input.value = '';
   const r = col('posts').doc(pid).collection('replies').doc();
   const b = FB.db.batch();
-  b.set(r, {authorId:S.me.uid, text:text.slice(0, 280), createdAt:now()});
+  b.set(r, {authorId:S.me.uid, text:text.slice(0, 280), image:img, createdAt:now()});
   b.update(col('posts').doc(pid), {repliesCount: inc(1)});
   try{
     await b.commit();
     notify(p.authorId, 'reply', pid);
+    S.replyImgs.delete(pid);
     toast('اتضاف ردك');
   }catch(e){ input.value = text; logErr(e); toast('ماقدرناش نضيف الرد'); }
 }
@@ -1038,10 +1147,11 @@ function repliesHTML(pid){
     const a = who(r.authorId);
     return `<div class="reply-item">${avatarHTML(a.avatar, 34)}<div class="body">
       <div class="head"><b>${esc(a.name)}</b><span class="muted small">@${esc(a.username)} · ${relTime(tms(r.createdAt))}</span></div>
-      <p class="text">${linkify(r.text)}</p></div></div>`;
+      <p class="text">${linkify(r.text)}</p>${r.image ? `<img class="rimg" src="${esc(r.image)}" alt="">` : ''}</div></div>`;
   }).join('');
   return `<div class="replies">${list || '<p class="muted small" style="margin-bottom:10px">لسه مفيش ردود، كون أول واحد يرد</p>'}
-  <form class="reply-form" data-reply="${pid}" autocomplete="off"><input name="t" maxlength="280" placeholder="اكتب ردك..." aria-label="اكتب ردك"><button class="primary small" type="submit">رد</button></form></div>`;
+  ${S.replyImgs.get(pid) ? `<div class="rprev"><img src="${S.replyImgs.get(pid)}" alt=""><button type="button" class="prevx" data-act="removeReplyImg" data-pid="${pid}" aria-label="إزالة الصورة">${icon('x')}</button></div>` : ''}
+  <form class="reply-form" data-reply="${pid}" autocomplete="off"><button type="button" class="iconbtn sm" data-act="pickReplyImg" data-pid="${pid}" aria-label="إضافة صورة">${icon('image')}</button><input name="t" maxlength="280" placeholder="اكتب ردك..." aria-label="اكتب ردك"><button class="primary small" type="submit">رد</button></form></div>`;
 }
 function userRow(u){
   return `<button class="userrow" data-go="u/${esc(u.username)}">${avatarHTML(u.avatar, 44)}<span class="ur-txt"><b>${esc(u.name)}</b><span class="muted small">@${esc(u.username)}</span></span></button>`;
@@ -1116,7 +1226,7 @@ function paintProfileHead(force){
     <div class="phead"><span class="pav">${avatarHTML(u.avatar || 0, 96)}</span>
       ${mine
         ? `<button class="ghost small" data-act="editProfile">${S.editing ? 'إلغاء' : 'تعديل الحساب'}</button>`
-        : `<button class="${fol ? 'ghost' : 'primary'} small" data-act="follow" data-uid="${u.uid}">${fol ? 'بتتابعه' : 'متابعة'}</button>`}
+        : `<button class="${fol ? 'ghost' : 'primary'} small" data-act="follow" data-uid="${u.uid}">${fol ? 'بتتابعه' : 'متابعة'}</button> <button class="ghost small" data-act="msgUser" data-uid="${u.uid}">رسالة</button>`}
     </div>
     <h2 class="pname">${esc(u.name)}</h2>
     <p class="muted">@${esc(u.username)}</p>
@@ -1147,6 +1257,8 @@ function empty(t, s = ''){ return `<div class="empty"><b>${t}</b>${s ? `<span>${
 function bodyHTML(sec){
   if (sec === 'home') return homeHTML();
   if (sec === 'search') return searchView();
+  if (sec === 'messages') return `<div id="chatList"></div>`;
+  if (sec === 'chat') return chatBodyHTML();
   if (sec === 'notifications') return `<div id="notifList"></div>`;
   return `<section class="profile"><div id="phead"></div><div id="profilePosts"></div></section>`;
 }
@@ -1161,7 +1273,7 @@ function render(){
   const cur = (sec === 'u' && arg === S.me.username) ? 'me' : sec;
   syncRoute();
   root.innerHTML = `<div class="shell">${sideHTML(cur)}<main class="main">
-    <header class="top"><h1 id="ttl"></h1><button class="iconbtn" data-act="toggleTheme" aria-label="تغيير الوضع"></button></header>
+    <header class="top"><h1 id="ttl"></h1><div style="display:flex;gap:4px"><button class="iconbtn" data-go="messages" aria-label="الرسايل">${icon('chat')}</button><button class="iconbtn" data-act="toggleTheme" aria-label="تغيير الوضع"></button></div></header>
     <div class="view">${bodyHTML(sec)}</div></main></div>${bottomHTML(cur)}`;
   const ta = $('#composeText'); if (ta) ta.value = S.draft;
   paintPreview();
@@ -1211,7 +1323,8 @@ function applyPop(){
 }
 function updateTitle(sec){
   const t = $('#ttl'); if (!t) return;
-  const titles = {home:'الرئيسية', search:'البحث', notifications:'الإشعارات'};
+  if (sec === 'chat'){ t.textContent = who(S.chatId ? S.chatId.split('_').find(x => x !== S.me.uid) : '').name; return; }
+  const titles = {home:'الرئيسية', search:'البحث', notifications:'الإشعارات', messages:'الرسايل'};
   if (titles[sec]) t.textContent = titles[sec];
   else if (S.profileUid === S.me.uid) t.textContent = 'حسابي';
   else t.textContent = profUser()?.name || 'الحساب';
@@ -1225,6 +1338,12 @@ function repaint(){
     const r = $('#results'); if (r) r.innerHTML = searchResults();
   } else if (sec === 'notifications'){
     const n = $('#notifList'); if (n) n.innerHTML = notifHTML();
+  } else if (sec === 'messages'){
+    const l = $('#chatList'); if (l) l.innerHTML = chatListHTML();
+  } else if (sec === 'chat'){
+    const b = $('#msgBox');
+    if (b){ const n = S.msgs.length, fresh = b.dataset.n !== String(n); b.innerHTML = msgsHTML(); b.dataset.n = n; if (fresh) scrollChat(); }
+    paintChatPreview();
   } else {
     const ok = paintProfileHead(false);
     paintPosts($('#profilePosts'), ok ? S.profilePosts : [], ok ? empty('مفيش منشورات لسه') : '');
@@ -1318,6 +1437,11 @@ document.addEventListener('click', e => {
     case 'editProfile': toggleEdit(); break;
     case 'pickImg':     { const i = $('#imgInput'); i && i.click(); } break;
     case 'pickAv':      { const i = $('#avInput'); i && i.click(); } break;
+    case 'msgUser':     go('chat/' + chatIdFor(S.me.uid, d.uid)); break;
+    case 'pickChatImg': { const i = $('#chatImgInput'); i && i.click(); } break;
+    case 'removeChatImg': S.chatImg = null; paintChatPreview(); break;
+    case 'pickReplyImg': { S.replyPick = d.pid; const i = $('#replyImgInput'); i && i.click(); } break;
+    case 'removeReplyImg': S.replyImgs.delete(d.pid); repaint(); break;
     case 'pickBn':      { const i = $('#bnInput'); i && i.click(); } break;
     case 'removeImg':   S.pendingImage = null; paintPreview(); break;
     case 'editPost':    if (card){ const p = findPost(card.dataset.post); p && startEdit(p); } break;
@@ -1339,6 +1463,8 @@ document.addEventListener('change', e => {
   if (e.target.id === 'imgInput') onPickImage(e.target.files[0]);
   if (e.target.id === 'avInput') onPickAvatar(e.target.files[0]);
   if (e.target.id === 'bnInput') onPickBanner(e.target.files[0]);
+  if (e.target.id === 'chatImgInput') onPickChatImg(e.target.files[0]);
+  if (e.target.id === 'replyImgInput') onPickReplyImg(e.target.files[0]);
 });
 document.addEventListener('submit', e => {
   e.preventDefault();
@@ -1346,6 +1472,7 @@ document.addEventListener('submit', e => {
   if (f.id === 'authForm') handleAuth(f);
   else if (f.id === 'composeForm') submitPost();
   else if (f.id === 'editForm') saveProfile(f);
+  else if (f.id === 'chatForm') sendChat();
   else if (f.dataset.reply !== undefined) submitReply(f);
 });
 window.addEventListener('hashchange', render);
