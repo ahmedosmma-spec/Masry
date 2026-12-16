@@ -13,6 +13,14 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signed() { return request.auth != null; }
+    function peerOf(chatId) {
+      return chatId.split('_')[0] == request.auth.uid ? chatId.split('_')[1] : chatId.split('_')[0];
+    }
+    function canMessage(chatId) {
+      return get(/databases/$(database)/documents/users/$(peerOf(chatId))).data.get('msgPolicy', 'all') != 'friends'
+        || (exists(/databases/$(database)/documents/follows/$(peerOf(chatId) + '_' + request.auth.uid))
+            && exists(/databases/$(database)/documents/follows/$(request.auth.uid + '_' + peerOf(chatId))));
+    }
 
     match /usernames/{u} {
       allow read: if true;
@@ -21,9 +29,22 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow read: if true;
-      allow create: if signed() && request.auth.uid == uid;
-      allow update: if signed() && (request.auth.uid == uid ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount','followingCount']));
+      allow create: if signed() && request.auth.uid == uid
+        && (!('verified' in request.resource.data) || request.resource.data.verified == false);
+      allow update: if signed() && (
+        (request.auth.uid == uid && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['verified']))
+        || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount','followingCount'])
+        || (request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['verified'])
+            && (request.resource.data.verified == false
+                || exists(/databases/$(database)/documents/verified/$(uid))))
+      );
+    }
+
+    // التوثيق: كلمة السر محفوظة في المستند config/verify (حقل اسمه code) ومفيش حد يقدر يقراه من التطبيق
+    match /verified/{uid} {
+      allow create, update: if signed() && request.auth.uid == uid
+        && request.resource.data.code == get(/databases/$(database)/documents/config/verify).data.code;
     }
 
     match /posts/{postId} {
@@ -65,9 +86,30 @@ service cloud.firestore {
       allow update: if signed() && resource.data.to == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
     }
+
+    match /chats/{chatId} {
+      allow read: if signed() && request.auth.uid in resource.data.members;
+      allow create: if signed() && request.auth.uid in request.resource.data.members
+        && request.resource.data.members.size() == 2
+        && chatId.split('_').hasAll(request.resource.data.members);
+      allow update: if signed() && request.auth.uid in resource.data.members
+        && request.resource.data.members == resource.data.members;
+
+      match /messages/{mid} {
+        allow read: if signed() && chatId.split('_').hasAny([request.auth.uid]);
+        allow create: if signed() && chatId.split('_').hasAny([request.auth.uid])
+          && canMessage(chatId)
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.text.size() <= 1000
+          && (request.resource.data.image == null || request.resource.data.image.size() < 900000);
+      }
+    }
   }
 }
 
+4.2) التوثيق: من Firestore اعمل Collection اسمها config وفيها مستند id بتاعه verify وفيه حقل نصي اسمه code
+     قيمته كلمة سر التوثيق اللي انت اختارتها. الكلمة دي مش موجودة في كود التطبيق، والقواعد هي اللي بتتأكد منها.
+4.5) لو الشات مش شغال: اتأكد إنك لصقت قواعد chats اللي فوق ونشرتها (Publish).
 5) Firestore ← Indexes: لو ظهر في الكونسول خطأ "requires an index" فيه لينك جاهز ينشئ الـ index.
    الاتنين المطلوبين: posts (authorId ASC, createdAt DESC) و notifications (to ASC, at DESC).
 6) Project settings ← Your apps ← Web app ← انسخ الـ config وحطه في FIREBASE_CONFIG تحت.
@@ -227,8 +269,9 @@ img.cover{width:100%;height:140px;object-fit:cover;display:block;border-radius:0
 .rprev img{display:block;width:100%;max-height:180px;object-fit:cover;border-radius:14px}
 .rprev .prevx{top:6px;inset-inline-end:6px}
 .rimg{display:block;width:100%;max-height:300px;object-fit:cover;border-radius:14px;margin-top:8px}
-.chatwrap{display:flex;flex-direction:column;height:calc(100dvh - 150px)}
-@media (min-width:900px){.chatwrap{height:calc(100dvh - 60px)}}
+.chatwrap{display:flex;flex-direction:column;height:calc(100dvh - 67px)}
+.shell.inchat ~ .bottom{display:none!important}
+.shell.inchat .main{padding-bottom:0}
 .msgbox{flex:1;overflow-y:auto;padding:14px 12px;display:flex;flex-direction:column;gap:8px}
 .bubble{max-width:78%;padding:10px 14px;border-radius:18px;display:flex;flex-direction:column;gap:4px;box-shadow:var(--shadow)}
 .bubble p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}
@@ -236,10 +279,59 @@ img.cover{width:100%;height:140px;object-fit:cover;display:block;border-radius:0
 .bubble.me{align-self:flex-start;background:var(--accent);color:#fff}
 .bubble.me .muted{color:rgba(255,255,255,.85)}
 .bubble.them{align-self:flex-end;background:var(--card)}
-.chatbar{display:flex;align-items:center;gap:8px;padding:10px 12px;border-top:1px solid var(--line);background:var(--card)}
+.chatbar{display:flex;align-items:center;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--card)}
 .chatbar input{flex:1;min-width:0;padding:10px 14px}
 .chatwrap .prev{margin:8px 12px 0}
 .nic.message{background:var(--repost)}
+.fbadge{display:inline-flex;align-items:center;gap:4px;margin-inline-start:8px;padding:2px 10px;border-radius:999px;background:color-mix(in srgb,var(--repost) 16%,transparent);color:var(--repost);font-size:12px;font-weight:700;vertical-align:middle;line-height:1.6;white-space:nowrap}
+.fbadge svg{width:13px;height:13px;stroke-width:2.6}
+.ur-name{display:flex;align-items:center;min-width:0}
+.ur-name .fbadge{margin-inline-start:6px}
+.frow{display:flex;align-items:center;gap:8px}
+.frow .userrow{flex:1;min-width:0}
+.counts button{font-size:inherit;color:inherit}
+.vbadge{display:inline-block;flex-shrink:0;width:17px;height:17px;border-radius:50%;background:var(--accent);position:relative;vertical-align:-3px;margin-inline-start:5px}
+.vbadge::after{content:"";position:absolute;left:5.5px;top:2.5px;width:4px;height:8px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.vbadge.lg{width:26px;height:26px;vertical-align:-6px}
+.vbadge.lg::after{left:8.5px;top:3.5px;width:5px;height:11px;border-width:0 3px 3px 0}
+.menuic{display:block;width:20px;height:2px;border-radius:2px;background:currentColor;box-shadow:0 -6px 0 currentColor,0 6px 0 currentColor}
+.mi{width:22px;height:22px;display:grid;place-items:center;flex-shrink:0}
+.shd{font-size:13px;font-weight:700;color:var(--muted);padding:20px 22px 8px}
+.sgrp{background:var(--card);border-radius:var(--r);box-shadow:var(--shadow);margin:0 12px;overflow:hidden}
+.srow{display:flex;align-items:center;gap:12px;width:100%;padding:14px 16px;text-align:start;border-bottom:1px solid var(--line);min-height:56px}
+.sgrp > :last-child,.sgrp > :last-child > .srow:last-child{border-bottom:0}
+button.srow:hover,summary.srow:hover{background:var(--input)}
+.srow.col{flex-direction:column;align-items:stretch;gap:10px}
+.srow .seg{margin:0}
+.srow.danger b{color:var(--danger)}
+.st{display:flex;flex-direction:column;min-width:0;flex:1}
+.st b{font-weight:600;font-size:16px}
+.st small{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.sv{color:var(--muted);font-size:14px;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;text-align:end}
+.chev{display:block;width:9px;height:9px;border:solid var(--muted);border-width:0 0 2px 2px;transform:rotate(45deg);flex-shrink:0;transition:transform .2s}
+.sdet[open] .chev{transform:rotate(-45deg)}
+.sdet summary{list-style:none;cursor:pointer}
+.sdet summary::-webkit-details-marker{display:none}
+.sdet{border-bottom:1px solid var(--line)}
+.sbody{padding:2px 16px 16px;color:var(--muted);font-size:14px;line-height:1.9}
+.sw{position:relative;flex-shrink:0;width:48px;height:28px;border-radius:999px;background:var(--line);transition:background .2s}
+.sw::after{content:"";position:absolute;top:3px;inset-inline-start:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:inset-inline-start .2s}
+.sw.on{background:var(--accent)}
+.sw.on::after{inset-inline-start:23px}
+.swatches{display:flex;gap:12px;flex-wrap:wrap}
+.swc{width:34px;height:34px;border-radius:50%;box-shadow:inset 0 0 0 3px var(--card),0 0 0 2px transparent}
+.swc.on{box-shadow:inset 0 0 0 3px var(--card),0 0 0 2px var(--text)}
+.vform{display:flex;flex-direction:column;gap:14px}
+.vstate{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+.vstate b{font-size:20px}
+.sfoot{text-align:center;padding:22px 0 8px;font-size:13px}
+html[data-fs="s"] .text,html[data-fs="s"] .bubble p,html[data-fs="s"] .bio{font-size:14px}
+html[data-fs="l"] .text,html[data-fs="l"] .bubble p,html[data-fs="l"] .bio{font-size:19px}
+html[data-fs="xl"] .text,html[data-fs="xl"] .bubble p,html[data-fs="xl"] .bio{font-size:22px}
+html[data-compact] .card{padding:10px 14px;margin:6px 12px}
+html[data-compact] .text{line-height:1.6}
+html[data-rm] *,html[data-rm] *::before,html[data-rm] *::after{animation:none!important;transition:none!important}
+html[data-noimg] .pimg,html[data-noimg] .rimg,html[data-noimg] .bubble img{display:none}
 .hint{margin-top:14px;text-align:center}
 .setup{max-width:480px}
 .steps{padding-inline-start:22px;display:flex;flex-direction:column;gap:8px;line-height:1.8;font-size:15px}
@@ -392,23 +484,51 @@ const ICON = {
   image:'<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   x:'<path d="M18 6 6 18M6 6l12 12"/>',
   trash:'<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>',
-  chat:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'
+  chat:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  users:'<circle cx="9" cy="8" r="3.5"/><path d="M2 21c0-3.5 3.2-5.5 7-5.5s7 2 7 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 15.8c2.4.7 4 2.3 4 5.2"/>',
+  back:'<path d="M5 12h14M13 6l6 6-6 6"/>'
 };
 const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
 const MARK = `<svg viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M3 4h18v13H8l-5 4z"/></svg>`;
-const NAV = [['home','home','الرئيسية'],['search','search','البحث'],['messages','chat','الرسايل'],['notifications','bell','الإشعارات'],['me','user','حسابي']];
+const NAV = [['home','home','الرئيسية'],['search','search','البحث'],['messages','chat','الرسايل'],['friends','users','الأصدقاء'],['notifications','bell','الإشعارات'],['me','user','حسابي'],['settings','menu','الإعدادات']];
 const NI = {like:'heart', reply:'reply', follow:'user', message:'chat'};
 const NT = {like:'عمل لايك على منشورك', reply:'رد على منشورك', follow:'بدأ يتابعك', message:'بعتلك رسالة'};
+
+/* ===================== التفضيلات ===================== */
+const PREF_DEF = {theme:'light', font:'m', accent:'#1d9bf0', compact:false, reduceMotion:false, hideImages:false,
+  feedTab:'for', nLike:true, nReply:true, nFollow:true, nMessage:true, confirmDelete:true};
+function loadPrefs(){
+  let saved = {};
+  try{ saved = JSON.parse(localStorage.getItem('masry.prefs') || '{}') || {}; }catch(e){}
+  if (!saved.theme){ const old = localStorage.getItem('masry.theme'); if (old) saved.theme = old; }
+  return {...PREF_DEF, ...saved};
+}
+const P = loadPrefs();
+const savePrefs = () => { try{ localStorage.setItem('masry.prefs', JSON.stringify(P)); }catch(e){} };
+const effTheme = () => P.theme === 'auto'
+  ? (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : P.theme;
+function applyPrefs(){
+  const h = document.documentElement;
+  h.dataset.theme = effTheme() === 'dark' ? 'dark' : 'light';
+  h.dataset.fs = P.font || 'm';
+  const flag = (k, on) => on ? h.setAttribute(k, '') : h.removeAttribute(k);
+  flag('data-compact', P.compact); flag('data-rm', P.reduceMotion); flag('data-noimg', P.hideImages);
+  h.style.setProperty('--accent', P.accent);
+  h.style.setProperty('--accent2', `color-mix(in srgb, ${P.accent} 82%, #000)`);
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = P.accent;
+}
+const vb = u => (u && u.verified) ? '<span class="vbadge" title="حساب موثق" aria-label="حساب موثق"></span>' : '';
+const NK = {like:'nLike', reply:'nReply', follow:'nFollow', message:'nMessage'};
 
 /* ===================== الحالة ===================== */
 const S = {
   ready:false, me:null, started:false, unsubs:[],
   posts:[], searchPosts:[], searchAt:0, suggest:[], userHits:[],
-  likes:new Set(), reposts:new Set(), following:new Set(),
+  likes:new Set(), reposts:new Set(), following:new Set(), followers:new Set(),
   replies:new Map(), replyUnsub:new Map(), openReplies:new Set(),
   notifs:[], users:new Map(), loading:new Set(),
   profileKey:null, profileUid:undefined, profileUser:null, profilePosts:[], profileUnsubs:[],
-  feedTab:'for', search:{q:'', tab:'posts'},
+  feedTab:P.feedTab || 'for', search:{q:'', tab:'posts'},
   authMode:'login', authErr:'', pickAvatar:0,
   editing:false, editAvatar:0,
   draft:'', pendingImage:null, pendingSignup:false,
@@ -421,7 +541,8 @@ function route(){
   const p = location.hash.replace(/^#\/?/, '').split('/');
   if (p[0] === 'u' && p[1]) return ['u', decodeURIComponent(p[1])];
   if (p[0] === 'chat' && p[1]) return ['chat', decodeURIComponent(p[1])];
-  if (['search','notifications','me','messages'].includes(p[0])) return [p[0]];
+  if ((p[0] === 'people' || p[0] === 'activity') && p[1]) return [p[0], decodeURIComponent(p[1])];
+  if (['search','notifications','me','messages','friends','settings','verify'].includes(p[0])) return [p[0]];
   return ['home'];
 }
 function go(path){
@@ -431,6 +552,9 @@ function go(path){
 
 /* ===================== المستخدمين (كاش) ===================== */
 const who = uid => (S.me && uid === S.me.uid) ? S.me : (S.users.get(uid) || {uid, username:'…', name:'…', avatar:0, bio:''});
+const isFriend = uid => S.following.has(uid) && S.followers.has(uid);
+const friendIds = () => [...S.following].filter(id => S.followers.has(id));
+const friendBadge = uid => isFriend(uid) ? `<span class="fbadge">${icon('users')}صديق</span>` : '';
 const profUser = () => S.profileUid === S.me?.uid ? S.me : S.profileUser;
 
 async function warm(ids){
@@ -510,6 +634,10 @@ function startListeners(){
     S.following = new Set(s.docs.map(d => d.data().to));
     warm([...S.following]); repaint();
   }, logErr));
+  S.unsubs.push(col('follows').where('to','==',uid).onSnapshot(s => {
+    S.followers = new Set(s.docs.map(d => d.data().from));
+    warm([...S.followers]); repaint();
+  }, logErr));
   S.unsubs.push(col('notifications').where('to','==',uid).orderBy('at','desc').limit(50).onSnapshot(s => {
     S.notifs = s.docs.map(d => ({id:d.id, ...d.data()}));
     warm(S.notifs.map(n => n.from)); repaint();
@@ -528,7 +656,7 @@ function stopListeners(){
   closeChat();
   unwatchProfile();
   Object.assign(S, {started:false, posts:[], searchPosts:[], searchAt:0, suggest:[], userHits:[],
-    likes:new Set(), reposts:new Set(), following:new Set(), notifs:[], users:new Map(),
+    likes:new Set(), reposts:new Set(), following:new Set(), followers:new Set(), notifs:[], users:new Map(),
     openReplies:new Set(), pendingImage:null, draft:'', chats:[], chatImg:null, replyImgs:new Map()});
 }
 
@@ -553,7 +681,8 @@ async function handleAuth(f){
       const uid = cred.user.uid, b = FB.db.batch();
       b.set(col('usernames').doc(username), {uid});
       b.set(col('users').doc(uid), {username, name, bio:'', avatar:S.pickAvatar, joined:now(),
-        followersCount:0, followingCount:0, postsCount:0});
+        followersCount:0, followingCount:0, postsCount:0,
+        verified:false, blocked:[], msgPolicy:'all'});
       try{ await b.commit(); }
       catch(e){
         await cred.user.delete().catch(() => {});
@@ -606,10 +735,10 @@ function closeChat(){
 }
 function scrollChat(){ const b = $('#msgBox'); if (b) b.scrollTop = b.scrollHeight; }
 function chatListHTML(){
-  if (!S.chats.length) return empty('مفيش رسايل لسه', 'ادخل بروفايل حد واضغط "رسالة" عشان تبدأ');
-  return `<section class="card">${S.chats.map(c => {
+  if (!chatsVis().length) return empty('مفيش رسايل لسه', 'ابدأ من قايمة الأصدقاء أو ادخل بروفايل حد واضغط "رسالة"');
+  return `<section class="card">${chatsVis().map(c => {
     const a = who(otherOf(c));
-    return `<button class="userrow" data-go="chat/${esc(c.id)}">${avatarHTML(a.avatar, 48)}<span class="ur-txt"><b>${esc(a.name)}</b><span class="muted small">${esc(c.lastText || '')}</span></span><span class="muted small" style="margin-inline-start:auto">${relTime(tms(c.lastAt))}</span></button>`;
+    return `<button class="userrow" data-go="chat/${esc(c.id)}">${avatarHTML(a.avatar, 48)}<span class="ur-txt"><span class="ur-name"><b>${esc(a.name)}</b>${vb(a)}${friendBadge(a.uid)}</span><span class="muted small">${esc(c.lastText || '')}</span></span><span class="muted small" style="margin-inline-start:auto">${relTime(tms(c.lastAt))}</span></button>`;
   }).join('')}</section>`;
 }
 function msgsHTML(){
@@ -653,11 +782,13 @@ async function sendChat(){
   if (!text && !img) return;
   if ([...text].length > 1000){ toast('الرسالة طويلة، الحد 1000 حرف'); return; }
   const peer = id.split('_').find(x => x !== S.me.uid);
-  t.value = ''; S.chatImg = null; paintChatPreview();
+  t.value = ''; t.focus(); S.chatImg = null; paintChatPreview();
   try{
-    const ref = col('chats').doc(id);
-    await ref.set({members:[S.me.uid, peer].sort(), lastText: text || 'صورة', lastFrom: S.me.uid, lastAt: now()}, {merge:true});
-    await ref.collection('messages').add({authorId:S.me.uid, text, image:img || null, createdAt:now()});
+    const ref = col('chats').doc(id), mref = ref.collection('messages').doc();
+    const b = FB.db.batch();
+    b.set(ref, {members:[S.me.uid, peer].sort(), lastText: text || 'صورة', lastFrom: S.me.uid, lastAt: now()}, {merge:true});
+    b.set(mref, {authorId:S.me.uid, text, image:img || null, createdAt:now()});
+    await b.commit();
     notify(peer, 'message');
   }catch(e){
     logErr(e); toast('ماقدرناش نبعت الرسالة');
@@ -701,7 +832,10 @@ function syncRoute(){
     const uname = sec === 'me' ? S.me.username : arg;
     if (S.profileKey !== uname) openProfile(uname);
   } else if (S.profileKey) unwatchProfile();
-  if (sec === 'chat'){ if (S.chatId !== arg) openChat(arg); }
+  if (sec === 'chat'){
+    if (!arg.split('_').includes(S.me.uid)){ go('messages'); return; }
+    if (S.chatId !== arg) openChat(arg);
+  }
   else if (S.chatId) closeChat();
   if (sec === 'search') loadSearchPosts(false).catch(logErr);
 }
@@ -787,11 +921,12 @@ function rankedFeed(){
   return out;
 }
 
-function feedPosts(){
+function feedPostsRaw(){
   if (S.feedTab === 'following') return S.posts.filter(p => p.authorId === S.me.uid || S.following.has(p.authorId));
   if (S.feedTab === 'recent') return S.posts;
   return rankedFeed();
 }
+function feedPosts(){ return feedPostsRaw().filter(p => !isBlocked(p.authorId)); }
 function notify(to, type, postId = null){
   if (!to || to === S.me.uid) return;
   col('notifications').add({to, from:S.me.uid, type, postId, at:now(), read:false}).catch(logErr);
@@ -1092,7 +1227,7 @@ function postHTML(p){
   <div class="row">
     <button class="avbtn" data-go="u/${esc(a.username)}" aria-label="${esc(a.name)}">${avatarHTML(a.avatar, 44)}</button>
     <div class="body">
-      <div class="head"><button class="nm" data-go="u/${esc(a.username)}">${esc(a.name)}</button><span class="muted">@${esc(a.username)} · ${relTime(tms(p.createdAt))}</span></div>
+      <div class="head"><button class="nm" data-go="u/${esc(a.username)}">${esc(a.name)}</button>${vb(a)}<span class="muted">@${esc(a.username)} · ${relTime(tms(p.createdAt))}</span></div>
       ${isEd ? editHTML(p) : (p.text ? `<p class="text">${linkify(p.text)}</p>` : '')}
       ${p.edited && !isEd ? '<span class="muted small">اتعدّل</span>' : ''}
       ${p.image ? `<img class="pimg" src="${esc(p.image)}" alt="صورة من المنشور" loading="lazy">` : ''}
@@ -1133,7 +1268,7 @@ async function saveEdit(){
   repaint();
 }
 async function deletePost(id){
-  if (!confirm('تحذف المنشور ده؟')) return;
+  if (P.confirmDelete && !confirm('تحذف المنشور ده؟')) return;
   try{
     await col('posts').doc(id).delete();
     col('users').doc(S.me.uid).update({postsCount: inc(-1)}).catch(logErr);
@@ -1143,10 +1278,10 @@ async function deletePost(id){
   repaint();
 }
 function repliesHTML(pid){
-  const list = (S.replies.get(pid) || []).map(r => {
+  const list = (S.replies.get(pid) || []).filter(r => !isBlocked(r.authorId)).map(r => {
     const a = who(r.authorId);
     return `<div class="reply-item">${avatarHTML(a.avatar, 34)}<div class="body">
-      <div class="head"><b>${esc(a.name)}</b><span class="muted small">@${esc(a.username)} · ${relTime(tms(r.createdAt))}</span></div>
+      <div class="head"><b>${esc(a.name)}</b>${vb(a)}<span class="muted small">@${esc(a.username)} · ${relTime(tms(r.createdAt))}</span></div>
       <p class="text">${linkify(r.text)}</p>${r.image ? `<img class="rimg" src="${esc(r.image)}" alt="">` : ''}</div></div>`;
   }).join('');
   return `<div class="replies">${list || '<p class="muted small" style="margin-bottom:10px">لسه مفيش ردود، كون أول واحد يرد</p>'}
@@ -1154,7 +1289,15 @@ function repliesHTML(pid){
   <form class="reply-form" data-reply="${pid}" autocomplete="off"><button type="button" class="iconbtn sm" data-act="pickReplyImg" data-pid="${pid}" aria-label="إضافة صورة">${icon('image')}</button><input name="t" maxlength="280" placeholder="اكتب ردك..." aria-label="اكتب ردك"><button class="primary small" type="submit">رد</button></form></div>`;
 }
 function userRow(u){
-  return `<button class="userrow" data-go="u/${esc(u.username)}">${avatarHTML(u.avatar, 44)}<span class="ur-txt"><b>${esc(u.name)}</b><span class="muted small">@${esc(u.username)}</span></span></button>`;
+  return `<button class="userrow" data-go="u/${esc(u.username)}">${avatarHTML(u.avatar, 44)}<span class="ur-txt"><span class="ur-name"><b>${esc(u.name)}</b>${vb(u)}${friendBadge(u.uid)}</span><span class="muted small">@${esc(u.username)}</span></span></button>`;
+}
+function friendsHTML(){
+  const ids = friendIds();
+  if (!ids.length) return empty('لسه معندكش أصدقاء', 'لما تتابع حد وهو يتابعك هيظهر هنا كصديق');
+  return `<section class="card"><h2 class="sec-t">أصدقاؤك · ${fmt(ids.length)}</h2>${ids.map(id => {
+    const u = who(id);
+    return `<div class="frow"><button class="userrow" data-go="u/${esc(u.username)}">${avatarHTML(u.avatar || 0, 44)}<span class="ur-txt"><span class="ur-name"><b>${esc(u.name)}</b>${vb(u)}${friendBadge(id)}</span><span class="muted small">@${esc(u.username)}</span></span></button><button class="ghost small" data-act="msgUser" data-uid="${id}">رسالة</button></div>`;
+  }).join('')}</section>`;
 }
 function searchView(){
   return `<label class="sbox">${icon('search')}<input id="sq" type="search" placeholder="ابحث عن أشخاص أو منشورات" value="${esc(S.search.q)}" autocomplete="off"></label>
@@ -1165,7 +1308,7 @@ function searchResults(){
   const q = S.search.q.trim().toLowerCase();
   if (!q){
     const t = trends(S.searchPosts.length ? S.searchPosts : S.posts);
-    const sug = S.suggest.filter(u => u.uid !== S.me.uid).map(userRow).join('');
+    const sug = S.suggest.filter(u => u.uid !== S.me.uid && !isBlocked(u.uid)).map(userRow).join('');
     return `<section class="card"><h2 class="sec-t">الترند دلوقتي</h2>
       ${t.length ? t.map(([tag, n], i) => `<button class="trend" data-tag="${esc(tag)}"><span class="muted small">${fmt(i + 1)} · الترند</span><b>#${esc(tag)}</b><span class="muted small">${fmt(n)} منشور</span></button>`).join('') : '<p class="muted">مفيش ترند لسه</p>'}
     </section>
@@ -1174,22 +1317,22 @@ function searchResults(){
   if (S.search.tab === 'users'){
     const map = new Map();
     [...S.userHits, ...[...S.users.values()].filter(u => (u.name || '').toLowerCase().includes(q))]
-      .forEach(u => { if (u && u.uid !== S.me.uid) map.set(u.uid, u); });
+      .forEach(u => { if (u && u.uid !== S.me.uid && !isBlocked(u.uid)) map.set(u.uid, u); });
     const list = [...map.values()];
     return list.length ? `<section class="card">${list.map(userRow).join('')}</section>` : empty('مفيش حد بالاسم ده', 'جرب اسم تاني');
   }
   const res = (S.searchPosts.length ? S.searchPosts : S.posts)
-    .filter(p => (p.text || '').toLowerCase().includes(q)).slice(0, 50);
+    .filter(p => (p.text || '').toLowerCase().includes(q) && !isBlocked(p.authorId)).slice(0, 50);
   return res.length ? res.map(postHTML).join('') : empty('مفيش منشورات بالكلام ده', 'جرب كلمة تانية');
 }
 function notifHTML(){
-  if (!S.notifs.length) return empty('مفيش إشعارات لسه', 'التفاعل مع منشوراتك هيظهر هنا');
+  if (!visNotifs().length) return empty('مفيش إشعارات لسه', 'التفاعل مع منشوراتك هيظهر هنا');
   return `<div class="toolbar"><button class="ghost small" data-act="markRead">تعليم الكل كمقروء</button></div>`
-    + S.notifs.map(n => {
+    + visNotifs().map(n => {
       const a = who(n.from);
       return `<article class="card notif ${n.read ? '' : 'unread'}" data-go="u/${esc(a.username)}">
         <span class="nic ${n.type}">${icon(NI[n.type] || 'bell')}</span>
-        <div class="ntxt"><p><b>${esc(a.name)}</b> ${NT[n.type] || ''}</p><span class="muted small">${relTime(tms(n.at))}</span></div>
+        <div class="ntxt"><p><b>${esc(a.name)}</b>${vb(a)} ${NT[n.type] || ''}</p><span class="muted small">${relTime(tms(n.at))}</span></div>
       </article>`;
     }).join('');
 }
@@ -1225,14 +1368,14 @@ function paintProfileHead(force){
   <div class="pinfo">
     <div class="phead"><span class="pav">${avatarHTML(u.avatar || 0, 96)}</span>
       ${mine
-        ? `<button class="ghost small" data-act="editProfile">${S.editing ? 'إلغاء' : 'تعديل الحساب'}</button>`
-        : `<button class="${fol ? 'ghost' : 'primary'} small" data-act="follow" data-uid="${u.uid}">${fol ? 'بتتابعه' : 'متابعة'}</button> <button class="ghost small" data-act="msgUser" data-uid="${u.uid}">رسالة</button>`}
+        ? `<button class="ghost small" data-act="editProfile">${S.editing ? 'إلغاء' : 'تعديل الحساب'}</button> <button class="ghost small" data-go="settings">الإعدادات</button>`
+        : `<button class="${fol ? 'ghost' : 'primary'} small" data-act="follow" data-uid="${u.uid}">${fol ? 'بتتابعه' : (S.followers.has(u.uid) ? 'رد المتابعة' : 'متابعة')}</button> <button class="ghost small" data-act="msgUser" data-uid="${u.uid}">رسالة</button> <button class="ghost small" data-act="blockUser" data-uid="${u.uid}">${isBlocked(u.uid) ? 'إلغاء الحظر' : 'حظر'}</button>`}
     </div>
-    <h2 class="pname">${esc(u.name)}</h2>
-    <p class="muted">@${esc(u.username)}</p>
+    <h2 class="pname">${esc(u.name)}${u.verified ? '<span class="vbadge lg" title="حساب موثق" aria-label="حساب موثق"></span>' : ''}</h2>
+    <p class="muted">@${esc(u.username)}${mine ? '' : friendBadge(u.uid)}</p>
     ${S.editing && mine ? editForm(u) : `<p class="bio">${esc(u.bio || 'مفيش نبذة لسه')}</p>`}
     <p class="muted small">انضم في ${fmtDate(tms(u.joined))}</p>
-    <div class="counts"><span><b>${fmt(u.followingCount)}</b> بيتابع</span><span><b>${fmt(u.followersCount)}</b> متابع</span><span><b>${fmt(u.postsCount)}</b> منشور</span></div>
+    <div class="counts"><span><b>${fmt(u.followingCount)}</b> بيتابع</span><span><b>${fmt(u.followersCount)}</b> متابع</span><span><b>${fmt(u.postsCount)}</b> منشور</span>${mine ? `<button data-go="friends"><b>${fmt(friendIds().length)}</b> صديق</button>` : ''}</div>
     ${mine ? `<button class="ghost small logout" data-act="logout">${icon('logout')}<span>تسجيل الخروج</span></button>` : ''}
   </div>`;
   return true;
@@ -1241,10 +1384,10 @@ function sideHTML(cur){
   const me = S.me;
   return `<aside class="side">
   <a class="brand" href="#/home"><span class="mark">${MARK}</span><span>مصري</span></a>
-  <nav class="slinks">${NAV.map(([r, ic, l]) => `<a class="sl ${cur === r ? 'active' : ''}" href="#/${r}">${icon(ic)}<span>${l}</span>${r === 'notifications' ? '<span class="badge" data-badge hidden></span>' : ''}</a>`).join('')}</nav>
+  <nav class="slinks">${NAV.map(([r, ic, l]) => `<a class="sl ${cur === r ? 'active' : ''}" href="#/${r}">${ic === 'menu' ? '<span class="mi"><i class="menuic"></i></span>' : icon(ic)}<span>${l}</span>${r === 'notifications' ? '<span class="badge" data-badge hidden></span>' : ''}</a>`).join('')}</nav>
   <button class="primary post-side" data-act="compose">${icon('pen')}<span>نشر</span></button>
   <div class="side-foot">
-    <button class="side-me" data-go="me">${avatarHTML(me.avatar || 0, 40)}<span class="ur-txt"><b>${esc(me.name)}</b><span class="muted small">@${esc(me.username)}</span></span></button>
+    <button class="side-me" data-go="me">${avatarHTML(me.avatar || 0, 40)}<span class="ur-txt"><span class="ur-name"><b>${esc(me.name)}</b>${vb(me)}</span><span class="muted small">@${esc(me.username)}</span></span></button>
     <div class="side-tools"><button class="iconbtn" data-act="toggleTheme" aria-label="تغيير الوضع"></button><button class="ghost small" data-act="logout">${icon('logout')}<span>خروج</span></button></div>
   </div>
 </aside>`;
@@ -1259,6 +1402,11 @@ function bodyHTML(sec){
   if (sec === 'search') return searchView();
   if (sec === 'messages') return `<div id="chatList"></div>`;
   if (sec === 'chat') return chatBodyHTML();
+  if (sec === 'friends') return `<div id="friendsList"></div>`;
+  if (sec === 'settings') return `<div id="settingsBody"></div>`;
+  if (sec === 'verify') return verifyBody();
+  if (sec === 'people') return `<div id="peopleList"></div>`;
+  if (sec === 'activity') return `<div id="actList"></div>`;
   if (sec === 'notifications') return `<div id="notifList"></div>`;
   return `<section class="profile"><div id="phead"></div><div id="profilePosts"></div></section>`;
 }
@@ -1272,8 +1420,9 @@ function render(){
   const [sec, arg] = route();
   const cur = (sec === 'u' && arg === S.me.username) ? 'me' : sec;
   syncRoute();
-  root.innerHTML = `<div class="shell">${sideHTML(cur)}<main class="main">
-    <header class="top"><h1 id="ttl"></h1><div style="display:flex;gap:4px"><button class="iconbtn" data-go="messages" aria-label="الرسايل">${icon('chat')}</button><button class="iconbtn" data-act="toggleTheme" aria-label="تغيير الوضع"></button></div></header>
+  const backTo = {chat:'messages', verify:'settings', people:'settings', activity:'settings', settings:'me'}[sec];
+  root.innerHTML = `<div class="shell${sec === 'chat' ? ' inchat' : ''}">${sideHTML(cur)}<main class="main">
+    <header class="top"><div style="display:flex;align-items:center;gap:6px;min-width:0">${backTo ? `<button class="iconbtn" data-go="${backTo}" aria-label="رجوع">${icon('back')}</button>` : ''}<h1 id="ttl"></h1></div><div style="display:flex;gap:4px"><button class="iconbtn" data-go="friends" aria-label="الأصدقاء">${icon('users')}</button><button class="iconbtn" data-go="messages" aria-label="الرسايل">${icon('chat')}</button><button class="iconbtn" data-act="toggleTheme" aria-label="تغيير الوضع"></button><button class="iconbtn" data-go="settings" aria-label="الإعدادات"><i class="menuic"></i></button></div></header>
     <div class="view">${bodyHTML(sec)}</div></main></div>${bottomHTML(cur)}`;
   const ta = $('#composeText'); if (ta) ta.value = S.draft;
   paintPreview();
@@ -1323,8 +1472,11 @@ function applyPop(){
 }
 function updateTitle(sec){
   const t = $('#ttl'); if (!t) return;
-  if (sec === 'chat'){ t.textContent = who(S.chatId ? S.chatId.split('_').find(x => x !== S.me.uid) : '').name; return; }
-  const titles = {home:'الرئيسية', search:'البحث', notifications:'الإشعارات', messages:'الرسايل'};
+  if (sec === 'chat'){ const cu = who(S.chatId ? S.chatId.split('_').find(x => x !== S.me.uid) : ''); t.innerHTML = esc(cu.name) + vb(cu); return; }
+  const arg = route()[1];
+  if (sec === 'people'){ t.textContent = {followers:'المتابعين', following:'بتتابعهم', blocked:'الحسابات المحظورة'}[arg] || 'الناس'; return; }
+  if (sec === 'activity'){ t.textContent = {mine:'منشوراتي', liked:'اللايكات', reposts:'إعادة النشر'}[arg] || 'النشاط'; return; }
+  const titles = {home:'الرئيسية', search:'البحث', notifications:'الإشعارات', messages:'الرسايل', friends:'الأصدقاء', settings:'الإعدادات', verify:'التوثيق'};
   if (titles[sec]) t.textContent = titles[sec];
   else if (S.profileUid === S.me.uid) t.textContent = 'حسابي';
   else t.textContent = profUser()?.name || 'الحساب';
@@ -1338,6 +1490,22 @@ function repaint(){
     const r = $('#results'); if (r) r.innerHTML = searchResults();
   } else if (sec === 'notifications'){
     const n = $('#notifList'); if (n) n.innerHTML = notifHTML();
+  } else if (sec === 'friends'){
+    const f = $('#friendsList'); if (f) f.innerHTML = friendsHTML();
+  } else if (sec === 'settings'){
+    const box = $('#settingsBody');
+    if (box){
+      const open = [...box.querySelectorAll('details')].map(d => d.open);
+      box.innerHTML = settingsHTML();
+      box.querySelectorAll('details').forEach((d, i) => { d.open = !!open[i]; });
+    }
+  } else if (sec === 'verify'){
+    paintVerify();
+  } else if (sec === 'people'){
+    const f = $('#peopleList'); if (f) f.innerHTML = peopleHTML(route()[1]);
+  } else if (sec === 'activity'){
+    const kind = route()[1];
+    paintPosts($('#actList'), activityPosts(kind), empty({mine:'لسه ما نشرتش حاجة', liked:'مفيش لايكات لسه', reposts:'مفيش إعادة نشر لسه'}[kind] || 'مفيش حاجة هنا', 'بنعرض من آخر ١٠٠ منشور متحمل'));
   } else if (sec === 'messages'){
     const l = $('#chatList'); if (l) l.innerHTML = chatListHTML();
   } else if (sec === 'chat'){
@@ -1353,9 +1521,9 @@ function repaint(){
   updateChrome();
 }
 function updateChrome(){
-  const dark = (localStorage.getItem('masry.theme') || 'light') === 'dark';
+  const dark = effTheme() === 'dark';
   document.querySelectorAll('[data-act="toggleTheme"]').forEach(b => b.innerHTML = icon(dark ? 'sun' : 'moon'));
-  const n = S.notifs.filter(x => !x.read).length;
+  const n = visNotifs().filter(x => !x.read).length;
   document.querySelectorAll('[data-badge]').forEach(b => { b.textContent = n ? fmt(n) : ''; b.hidden = !n; });
   updateCounter();
 }
@@ -1378,6 +1546,183 @@ function updateCounter(){
   if (btn) btn.disabled = !((t.value.trim() || S.pendingImage) && left >= 0);
 }
 
+/* ===================== الإعدادات والتوثيق والحظر ===================== */
+const blockedList = () => (S.me && S.me.blocked) || [];
+const isBlocked = uid => blockedList().includes(uid);
+const visNotifs = () => S.notifs.filter(n => !(NK[n.type] && P[NK[n.type]] === false) && !isBlocked(n.from));
+const chatsVis = () => S.chats.filter(c => !isBlocked(otherOf(c)));
+
+function setPref(k, v){
+  P[k] = v; savePrefs(); applyPrefs();
+  if (k === 'feedTab') S.feedTab = v;
+  updateChrome(); repaint();
+}
+function resetPrefs(){
+  Object.keys(P).forEach(k => delete P[k]); Object.assign(P, PREF_DEF);
+  savePrefs(); applyPrefs(); S.feedTab = P.feedTab; updateChrome(); repaint();
+  toast('رجعنا إعدادات العرض زي ما كانت');
+}
+async function toggleBlock(uid){
+  if (!uid || uid === S.me.uid) return;
+  const on = isBlocked(uid);
+  if (!on && !confirm('تحظر الحساب ده؟ مش هتشوف منشوراته ولا إشعاراته.')) return;
+  try{
+    if (!on && S.following.has(uid)) await toggleFollow(uid);
+    await col('users').doc(S.me.uid).update({blocked: on ? FB.FV.arrayRemove(uid) : FB.FV.arrayUnion(uid)});
+    toast(on ? 'اتلغى الحظر' : 'اتحظر الحساب');
+  }catch(e){ logErr(e); toast('ماقدرناش نغير الحظر'); }
+}
+async function resetMyPass(){
+  const em = FB.auth.currentUser && FB.auth.currentUser.email;
+  if (!em){ toast('مفيش إيميل مربوط بالحساب'); return; }
+  try{ await FB.auth.sendPasswordResetEmail(em); toast('بعتنالك رابط تغيير كلمة السر على إيميلك'); }
+  catch(e){ logErr(e); toast('ماقدرناش نبعت الرابط'); }
+}
+function downloadData(){
+  const names = ids => ids.map(id => { const u = who(id); return {name:u.name, username:u.username}; });
+  const data = {
+    account:{username:S.me.username, name:S.me.name, bio:S.me.bio || '', email:(FB.auth.currentUser || {}).email || '', verified:!!S.me.verified, joined:tms(S.me.joined)},
+    friends:names(friendIds()), followers:names([...S.followers]), following:names([...S.following]), blocked:names(blockedList()),
+    posts:S.posts.filter(p => p.authorId === S.me.uid).map(p => ({text:p.text, at:tms(p.createdAt), likes:p.likesCount || 0})),
+    settings:P
+  };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type:'application/json'}));
+  a.download = 'masry-data.json'; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+function activityPosts(kind){
+  if (kind === 'liked') return S.posts.filter(p => S.likes.has(p.id));
+  if (kind === 'reposts') return S.posts.filter(p => S.reposts.has(p.id));
+  return S.posts.filter(p => p.authorId === S.me.uid);
+}
+function personRow(id, btn){
+  const u = who(id);
+  return `<div class="frow"><button class="userrow" data-go="u/${esc(u.username)}">${avatarHTML(u.avatar || 0, 44)}<span class="ur-txt"><span class="ur-name"><b>${esc(u.name)}</b>${vb(u)}${friendBadge(id)}</span><span class="muted small">@${esc(u.username)}</span></span></button>${btn}</div>`;
+}
+function peopleHTML(kind){
+  const raw = kind === 'followers' ? [...S.followers] : kind === 'following' ? [...S.following] : blockedList();
+  const ids = raw.filter(id => kind === 'blocked' || !isBlocked(id));
+  warm(ids);
+  if (!ids.length) return empty(kind === 'blocked' ? 'مفيش حسابات محظورة' : kind === 'followers' ? 'مفيش متابعين لسه' : 'مش بتتابع حد لسه');
+  return `<section class="card">${ids.map(id => personRow(id, kind === 'blocked'
+    ? `<button class="ghost small" data-act="blockUser" data-uid="${id}">إلغاء الحظر</button>`
+    : `<button class="ghost small" data-act="msgUser" data-uid="${id}">رسالة</button>`)).join('')}</section>`;
+}
+function verifyBody(){
+  return `<div id="verifyState"></div>
+  <form id="verifyForm" class="card vform" autocomplete="off">
+    <h2 class="sec-t">وثّق حسابك</h2>
+    <p class="muted small">اكتب كلمة سر التوثيق عشان تظهر علامة التوثيق جنب اسمك في كل مكان.</p>
+    <label>كلمة سر التوثيق<input name="code" type="password" autocomplete="off" required></label>
+    <button class="primary" type="submit">توثيق</button>
+  </form>`;
+}
+function paintVerify(){
+  const st = $('#verifyState'), f = $('#verifyForm'); if (!st || !f) return;
+  const v = !!S.me.verified;
+  f.hidden = v;
+  st.innerHTML = v ? `<section class="card vstate"><span class="vbadge lg"></span><b>حسابك موثق</b><span class="muted small">العلامة بتظهر جنب اسمك في المنشورات والبروفايل والرسايل.</span><button class="ghost small" data-act="unverify">إلغاء التوثيق</button></section>` : '';
+}
+async function submitVerify(f){
+  const code = String(new FormData(f).get('code') || '').trim();
+  if (!code){ toast('اكتب كلمة السر'); return; }
+  const btn = f.querySelector('button[type=submit]'); if (btn) btn.disabled = true;
+  try{
+    await col('verified').doc(S.me.uid).set({code, at:now()});
+  }catch(e){
+    if (btn) btn.disabled = false;
+    if (e && e.code === 'permission-denied') toast('كلمة السر غلط');
+    else { console.error(e); toast('حصلت مشكلة، جرب تاني'); }
+    return;
+  }
+  try{ await col('users').doc(S.me.uid).update({verified:true}); f.reset(); toast('تم توثيق حسابك'); }
+  catch(e){ logErr(e); toast('ماقدرناش نفعّل التوثيق'); }
+  if (btn) btn.disabled = false;
+}
+async function unverify(){
+  if (!confirm('تلغي التوثيق؟')) return;
+  try{ await col('users').doc(S.me.uid).update({verified:false}); toast('اتلغى التوثيق'); }
+  catch(e){ logErr(e); toast('ماقدرناش نلغي التوثيق'); }
+}
+
+const stx = (t, sub) => `<span class="st"><b>${t}</b>${sub ? `<small>${sub}</small>` : ''}</span>`;
+const navRow = (go, t, sub, val) => `<button class="srow" data-go="${go}">${stx(t, sub)}${val ? `<span class="sv">${val}</span>` : ''}<i class="chev"></i></button>`;
+const actRow = (act, t, sub, cls = '') => `<button class="srow ${cls}" data-act="${act}">${stx(t, sub)}<i class="chev"></i></button>`;
+const infoRow = (t, v) => `<div class="srow">${stx(t)}<span class="sv">${esc(v)}</span></div>`;
+const swRow = (k, t, sub) => `<div class="srow">${stx(t, sub)}<button type="button" class="sw ${P[k] ? 'on' : ''}" role="switch" aria-checked="${!!P[k]}" aria-label="${t}" data-pref="${k}"></button></div>`;
+const segRow = (k, t, opts, sub) => `<div class="srow col">${stx(t, sub)}<div class="seg">${opts.map(([v, l]) => `<button type="button" data-prefval="${k}:${v}" class="${String(P[k]) === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
+const detRow = (t, body) => `<details class="sdet"><summary class="srow">${stx(t)}<i class="chev"></i></summary><div class="sbody">${body}</div></details>`;
+const ACCENTS = ['#1d9bf0', '#00ba7c', '#f91880', '#7856ff', '#f5a524', '#e0245e', '#0c9488', '#ef6c00'];
+
+function settingsHTML(){
+  const me = S.me, email = (FB.auth.currentUser || {}).email || '';
+  const pol = me.msgPolicy === 'friends' ? 'friends' : 'all';
+  const unread = visNotifs().filter(x => !x.read).length;
+  return `
+  <div class="shd">الحساب</div>
+  <div class="sgrp">
+    ${infoRow('اسم المستخدم', '@' + me.username)}
+    ${infoRow('الإيميل', email || 'غير متاح')}
+    ${actRow('settingsEdit', 'تعديل الملف الشخصي', 'الاسم والنبذة وصورة الحساب والغلاف')}
+    ${navRow('verify', 'التوثيق', me.verified ? 'حسابك موثق' : 'وثّق حسابك بكلمة سر التوثيق', me.verified ? 'موثق' : '')}
+    ${actRow('resetPass', 'تغيير كلمة السر', 'هنبعتلك رابط على إيميلك')}
+  </div>
+
+  <div class="shd">الخصوصية والأمان</div>
+  <div class="sgrp">
+    <div class="srow col">${stx('مين يقدر يبعتلك رسايل', 'الأصدقاء هم اللي بتتابعهم ويتابعوك')}
+      <div class="seg"><button type="button" data-pol="all" class="${pol === 'all' ? 'on' : ''}">الكل</button><button type="button" data-pol="friends" class="${pol === 'friends' ? 'on' : ''}">الأصدقاء بس</button></div></div>
+    ${navRow('people/blocked', 'الحسابات المحظورة', 'مش هتشوف منشوراتهم ولا إشعاراتهم', fmt(blockedList().length))}
+    ${swRow('confirmDelete', 'تأكيد قبل حذف المنشور', 'رسالة تأكيد قبل ما المنشور يتمسح')}
+  </div>
+
+  <div class="shd">الإشعارات</div>
+  <div class="sgrp">
+    ${swRow('nLike', 'اللايكات', 'لما حد يعمل لايك على منشورك')}
+    ${swRow('nReply', 'الردود', 'لما حد يرد على منشورك')}
+    ${swRow('nFollow', 'المتابعين الجداد', 'لما حد يبدأ يتابعك')}
+    ${swRow('nMessage', 'الرسايل', 'لما حد يبعتلك رسالة')}
+    ${actRow('markRead', 'تعليم الكل كمقروء', unread ? 'عندك ' + fmt(unread) + ' إشعار جديد' : 'مفيش إشعارات جديدة')}
+  </div>
+
+  <div class="shd">المظهر والعرض</div>
+  <div class="sgrp">
+    ${segRow('theme', 'الوضع', [['light', 'فاتح'], ['dark', 'غامق'], ['auto', 'تلقائي']], 'التلقائي بيمشي على إعدادات جهازك')}
+    <div class="srow col">${stx('لون التطبيق')}<div class="swatches">${ACCENTS.map(c => `<button type="button" class="swc ${P.accent === c ? 'on' : ''}" style="background:${c}" data-prefval="accent:${c}" aria-label="لون"></button>`).join('')}</div></div>
+    ${segRow('font', 'حجم الخط', [['s', 'صغير'], ['m', 'عادي'], ['l', 'كبير'], ['xl', 'كبير جداً']])}
+    ${segRow('feedTab', 'الصفحة الرئيسية تفتح على', [['for', 'لك'], ['following', 'المتابَعين'], ['recent', 'الأحدث']])}
+    ${swRow('compact', 'عرض مضغوط', 'مسافات أقل بين المنشورات')}
+    ${swRow('reduceMotion', 'تقليل الحركة', 'بيوقف الأنيميشن والانتقالات')}
+    ${swRow('hideImages', 'توفير البيانات', 'بيخفي صور المنشورات والردود والرسايل')}
+  </div>
+
+  <div class="shd">نشاطك</div>
+  <div class="sgrp">
+    ${navRow('friends', 'الأصدقاء', '', fmt(friendIds().length))}
+    ${navRow('people/followers', 'المتابعين', '', fmt(S.followers.size))}
+    ${navRow('people/following', 'بتتابعهم', '', fmt(S.following.size))}
+    ${navRow('activity/mine', 'منشوراتي')}
+    ${navRow('activity/liked', 'اللي عملتلهم لايك', '', fmt(S.likes.size))}
+    ${navRow('activity/reposts', 'اللي أعدت نشرهم', '', fmt(S.reposts.size))}
+    ${actRow('downloadData', 'تنزيل بياناتي', 'ملف JSON فيه بيانات حسابك ومنشوراتك')}
+  </div>
+
+  <div class="shd">الدعم والمعلومات</div>
+  <div class="sgrp">
+    ${detRow('إزاي الصداقة بتشتغل', 'لما تتابع حد وهو كمان يتابعك، بيظهر لكم كلمة صديق في البروفايل والبحث والرسايل، ويدخل في قايمة الأصدقاء.')}
+    ${detRow('نصايح الأمان', 'ما تشاركش كلمة السر مع حد. استخدم الحظر لو حد بيضايقك. علامة التوثيق مش بتظهر غير لو دخلت كلمة سر التوثيق الصح.')}
+    ${detRow('عن مصري', 'مصري تطبيق تواصل اجتماعي بالمصري: منشورات وردود ورسايل ومتابعة. الإصدار 2.0.')}
+  </div>
+
+  <div class="shd">إدارة</div>
+  <div class="sgrp">
+    ${actRow('resetPrefs', 'إعادة ضبط إعدادات العرض', 'بيرجع المظهر والإشعارات للوضع الافتراضي')}
+    ${actRow('logout', 'تسجيل الخروج', '', 'danger')}
+  </div>
+  <p class="sfoot muted">مصري · الإصدار 2.0</p>`;
+}
+
 /* ===================== الأحداث ===================== */
 function compose(){
   if (route()[0] === 'home'){
@@ -1386,16 +1731,15 @@ function compose(){
   } else { S.focusCompose = true; go('home'); }
 }
 function toggleTheme(){
-  const next = (localStorage.getItem('masry.theme') || 'light') === 'dark' ? 'light' : 'dark';
-  localStorage.setItem('masry.theme', next);
-  applyTheme(); updateChrome();
+  P.theme = effTheme() === 'dark' ? 'light' : 'dark';
+  savePrefs(); applyPrefs(); updateChrome(); repaint();
 }
 function applyTheme(){
-  document.documentElement.dataset.theme = (localStorage.getItem('masry.theme') || 'light') === 'dark' ? 'dark' : 'light';
+  applyPrefs();
 }
 
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-act],[data-go],[data-tag],[data-authmode],[data-pick],[data-editav],[data-feedtab],[data-searchtab]');
+  const el = e.target.closest('[data-act],[data-go],[data-tag],[data-authmode],[data-pick],[data-editav],[data-feedtab],[data-searchtab],[data-pref],[data-prefval],[data-pol]');
   if (!el) return;
   const d = el.dataset;
   if (d.authmode !== undefined){ S.authMode = d.authmode; S.authErr = ''; render(); return; }
@@ -1421,6 +1765,9 @@ document.addEventListener('click', e => {
     document.querySelectorAll('[data-searchtab]').forEach(b => b.classList.toggle('on', b.dataset.searchtab === S.search.tab));
     repaint(); return;
   }
+  if (d.pref !== undefined){ setPref(d.pref, !P[d.pref]); return; }
+  if (d.prefval !== undefined){ const i = d.prefval.indexOf(':'); setPref(d.prefval.slice(0, i), d.prefval.slice(i + 1)); return; }
+  if (d.pol !== undefined){ col('users').doc(S.me.uid).update({msgPolicy:d.pol}).catch(e => { logErr(e); toast('ماقدرناش نحفظ الإعداد'); }); return; }
   if (d.tag !== undefined){ S.search = {q:'#' + d.tag, tab:'posts'}; go('search'); return; }
   if (d.go !== undefined){ go(d.go); return; }
   const card = el.closest('[data-post]');
@@ -1437,7 +1784,18 @@ document.addEventListener('click', e => {
     case 'editProfile': toggleEdit(); break;
     case 'pickImg':     { const i = $('#imgInput'); i && i.click(); } break;
     case 'pickAv':      { const i = $('#avInput'); i && i.click(); } break;
-    case 'msgUser':     go('chat/' + chatIdFor(S.me.uid, d.uid)); break;
+    case 'msgUser':     {
+      const tu = S.users.get(d.uid);
+      if (isBlocked(d.uid)){ toast('الغي الحظر الأول عشان تبعتله'); break; }
+      if (tu && tu.msgPolicy === 'friends' && !isFriend(d.uid)){ toast('الحساب ده بيستقبل رسايل من أصدقائه بس'); break; }
+      go('chat/' + chatIdFor(S.me.uid, d.uid));
+    } break;
+    case 'blockUser':   toggleBlock(d.uid); break;
+    case 'resetPass':   resetMyPass(); break;
+    case 'downloadData': downloadData(); break;
+    case 'resetPrefs':  resetPrefs(); break;
+    case 'unverify':    unverify(); break;
+    case 'settingsEdit': go('me'); setTimeout(() => { if (!S.editing) toggleEdit(); }, 150); break;
     case 'pickChatImg': { const i = $('#chatImgInput'); i && i.click(); } break;
     case 'removeChatImg': S.chatImg = null; paintChatPreview(); break;
     case 'pickReplyImg': { S.replyPick = d.pid; const i = $('#replyImgInput'); i && i.click(); } break;
@@ -1473,9 +1831,11 @@ document.addEventListener('submit', e => {
   else if (f.id === 'composeForm') submitPost();
   else if (f.id === 'editForm') saveProfile(f);
   else if (f.id === 'chatForm') sendChat();
+  else if (f.id === 'verifyForm') submitVerify(f);
   else if (f.dataset.reply !== undefined) submitReply(f);
 });
 window.addEventListener('hashchange', render);
+if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (P.theme === 'auto'){ applyPrefs(); updateChrome(); } });
 
 /* ===================== التشغيل ===================== */
 applyTheme();
