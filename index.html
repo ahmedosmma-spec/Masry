@@ -102,6 +102,8 @@ service cloud.firestore {
           && request.resource.data.authorId == request.auth.uid
           && request.resource.data.text.size() <= 1000
           && (request.resource.data.image == null || request.resource.data.image.size() < 900000);
+        allow delete: if signed() && chatId.split('_').hasAny([request.auth.uid])
+          && resource.data.authorId == request.auth.uid;
       }
     }
   }
@@ -279,6 +281,8 @@ img.cover{width:100%;height:140px;object-fit:cover;display:block;border-radius:0
 .bubble.me{align-self:flex-start;background:var(--accent);color:#fff}
 .bubble.me .muted{color:rgba(255,255,255,.85)}
 .bubble.them{align-self:flex-end;background:var(--card)}
+.bubble.me[data-mid]{cursor:pointer}
+.delmsg{align-self:flex-start;padding:4px 16px;border:0;border-radius:999px;background:#fff;color:#c62828;font:700 13px Cairo,sans-serif;cursor:pointer}
 .chatbar{display:flex;align-items:center;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--card)}
 .chatbar input{flex:1;min-width:0;padding:10px 14px}
 .chatwrap .prev{margin:8px 12px 0}
@@ -721,7 +725,7 @@ const chatIdFor = (a, b) => [a, b].sort().join('_');
 const otherOf = c => (c.members || []).find(x => x !== S.me.uid) || '';
 function openChat(id){
   closeChat();
-  S.chatId = id; S.msgs = []; S.chatImg = null;
+  S.chatId = id; S.msgs = []; S.chatImg = null; S.selMsg = null;
   S.chatUnsub = col('chats').doc(id).collection('messages').orderBy('createdAt','asc').limit(200).onSnapshot(s => {
     if (S.chatId !== id) return;
     S.msgs = s.docs.map(d => ({id:d.id, ...d.data()}));
@@ -743,7 +747,7 @@ function chatListHTML(){
 }
 function msgsHTML(){
   if (!S.msgs.length) return empty('ابعت أول رسالة', 'الرسايل بتظهر هنا لحظياً');
-  return S.msgs.map(m => `<div class="bubble ${m.authorId === S.me.uid ? 'me' : 'them'}">${m.text ? `<p>${esc(m.text)}</p>` : ''}${m.image ? `<img src="${esc(m.image)}" alt="">` : ''}<span class="muted small">${relTime(tms(m.createdAt))}</span></div>`).join('');
+  return S.msgs.map(m => `<div class="bubble ${m.authorId === S.me.uid ? 'me' : 'them'}"${m.authorId === S.me.uid ? ` data-mid="${esc(m.id)}" tabindex="0"` : ''}>${m.text ? `<p>${esc(m.text)}</p>` : ''}${m.image ? `<img src="${esc(m.image)}" alt="">` : ''}<span class="muted small">${relTime(tms(m.createdAt))}</span>${S.selMsg === m.id && m.authorId === S.me.uid ? `<button type="button" class="delmsg" data-act="delMsg" data-id="${esc(m.id)}">مسح الرسالة</button>` : ''}</div>`).join('');
 }
 function chatBodyHTML(){
   return `<section class="chatwrap"><div id="msgBox" class="msgbox"></div>
@@ -774,6 +778,21 @@ async function onPickReplyImg(file){
   try{ S.replyImgs.set(pid, await compressImage(file)); repaint(); }
   catch(e){ toast('الصورة كبيرة أوي، جرب صورة تانية'); }
   finally{ const i = $('#replyImgInput'); if (i) i.value = ''; }
+}
+async function deleteMsg(mid){
+  const id = S.chatId;
+  if (!id || (P.confirmDelete && !confirm('تمسح الرسالة دي من عندكم انتو الاتنين؟'))) return;
+  const ref = col('chats').doc(id);
+  S.selMsg = null;
+  try{
+    await ref.collection('messages').doc(mid).delete();
+  }catch(e){ logErr(e); toast('ماقدرناش نمسح الرسالة'); repaint(); return; }
+  toast('اتمسحت الرسالة');
+  try{ /* تحديث آخر رسالة في قايمة الشات */
+    const last = (await ref.collection('messages').orderBy('createdAt','desc').limit(1).get()).docs[0];
+    const m = last && last.data();
+    await ref.update(m ? {lastText: m.text || 'صورة', lastFrom: m.authorId, lastAt: m.createdAt} : {lastText:''});
+  }catch(e){ logErr(e); }
 }
 async function sendChat(){
   const t = $('#chatText'), id = S.chatId;
@@ -1510,7 +1529,7 @@ function repaint(){
     const l = $('#chatList'); if (l) l.innerHTML = chatListHTML();
   } else if (sec === 'chat'){
     const b = $('#msgBox');
-    if (b){ const n = S.msgs.length, fresh = b.dataset.n !== String(n); b.innerHTML = msgsHTML(); b.dataset.n = n; if (fresh) scrollChat(); }
+    if (b){ const n = S.msgs.length, fresh = n > Number(b.dataset.n || 0); b.innerHTML = msgsHTML(); b.dataset.n = n; if (fresh) scrollChat(); }
     paintChatPreview();
   } else {
     const ok = paintProfileHead(false);
@@ -1738,8 +1757,12 @@ function applyTheme(){
   applyPrefs();
 }
 
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches('.bubble[data-mid]')) e.target.click();
+});
+
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-act],[data-go],[data-tag],[data-authmode],[data-pick],[data-editav],[data-feedtab],[data-searchtab],[data-pref],[data-prefval],[data-pol]');
+  const el = e.target.closest('[data-act],[data-go],[data-tag],[data-authmode],[data-pick],[data-editav],[data-feedtab],[data-searchtab],[data-pref],[data-prefval],[data-pol],[data-mid]');
   if (!el) return;
   const d = el.dataset;
   if (d.authmode !== undefined){ S.authMode = d.authmode; S.authErr = ''; render(); return; }
@@ -1770,8 +1793,10 @@ document.addEventListener('click', e => {
   if (d.pol !== undefined){ col('users').doc(S.me.uid).update({msgPolicy:d.pol}).catch(e => { logErr(e); toast('ماقدرناش نحفظ الإعداد'); }); return; }
   if (d.tag !== undefined){ S.search = {q:'#' + d.tag, tab:'posts'}; go('search'); return; }
   if (d.go !== undefined){ go(d.go); return; }
+  if (d.mid !== undefined){ S.selMsg = S.selMsg === d.mid ? null : d.mid; repaint(); return; }
   const card = el.closest('[data-post]');
   switch (d.act){
+    case 'delMsg':      deleteMsg(d.id); break;
     case 'like':        if (card){ const p = findPost(card.dataset.post); p && toggleLike(p); } break;
     case 'repost':      if (card){ const p = findPost(card.dataset.post); p && toggleRepost(p); } break;
     case 'toggleReply': if (card) postAction(card.dataset.post, 'toggleReply'); break;
